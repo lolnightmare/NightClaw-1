@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { runAgentTurn } from "../src/agent.js";
+import {
+  MAX_TOOL_RESULT_CHARS,
+  capToolResult,
+  estimateMessageTokens,
+  estimateTokens,
+  resolveContextWindowTokens,
+  runAgentTurn,
+  trimMessages,
+} from "../src/agent.js";
 import { resolveChatCompletionsUrl, normalizeAssistantMessage } from "../src/model.js";
 import { readLoopState } from "../src/loop-state.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
@@ -367,6 +375,159 @@ test("screen_screenshot attaches the PNG to the conversation and sends only the 
     const savedText = await fs.readFile(transcriptFile, "utf8");
     assert.doesNotMatch(savedText, /data:image\/png/);
     assert.match(savedText, /screenshot image omitted/);
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("tool results are capped and add a clear note", () => {
+  const big = "x".repeat(50_000);
+  const capped = capToolResult(big);
+  assert.ok(capped.length <= MAX_TOOL_RESULT_CHARS);
+  assert.ok(capped.startsWith("xxxx"));
+  assert.match(capped, /tool result truncated: \d+ characters omitted/);
+  assert.equal(capToolResult("small result"), "small result");
+});
+
+test("conversation trims by tokens and keeps tool call pairs and the newest turn", () => {
+  const messages = [{ role: "system", content: "system prompt" }];
+  for (let turn = 1; turn <= 6; turn += 1) {
+    messages.push({ role: "user", content: `turn ${turn} ${"u".repeat(1200)}` });
+    messages.push({
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: `call_${turn}`, type: "function", function: { name: "shell", arguments: "{}" } },
+      ],
+    });
+    messages.push({
+      role: "tool",
+      tool_call_id: `call_${turn}`,
+      name: "shell",
+      content: "r".repeat(2400),
+    });
+    messages.push({ role: "assistant", content: `done ${turn}` });
+  }
+  const newest = { role: "user", content: "newest turn prompt" };
+  messages.push(newest);
+
+  const systemTokens = estimateMessageTokens(messages[0]);
+  const turnTokens = messages
+    .slice(1, 5)
+    .reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  const budget = systemTokens + estimateMessageTokens(newest) + turnTokens * 2;
+  const trimmed = trimMessages(messages, 160, budget);
+  assert.equal(trimmed[0].role, "system");
+  assert.equal(trimmed[1].role, "user");
+  assert.match(trimmed[1].content, /turn 5/);
+  assert.equal(trimmed[trimmed.length - 1], newest);
+  const total = trimmed.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  assert.ok(total <= budget, `estimated tokens ${total} <= ${budget}`);
+  const toolMessages = trimmed.filter((message) => message.role === "tool");
+  assert.ok(toolMessages.length > 0);
+  for (const toolMessage of toolMessages) {
+    const hasCall = trimmed.some(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.some((call) => call.id === toolMessage.tool_call_id),
+    );
+    assert.equal(hasCall, true);
+  }
+
+  const tiny = trimMessages(messages, 160, 10);
+  assert.equal(tiny[0].role, "system");
+  assert.equal(tiny[tiny.length - 1], newest);
+});
+
+test("context window budget trims old history and caps large tool results", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ request, res }) => {
+    const toolReplies = request.messages.filter((message) => message.role === "tool");
+    if (toolReplies.length >= 1) {
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Done. DAY DONE" } }] });
+      return;
+    }
+    sendJson(res, 200, {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_big",
+                type: "function",
+                function: { name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: {
+        baseUrl: model.url,
+        apiKey: "",
+        model: "test-model",
+        timeoutMs: 5000,
+        contextWindowTokens: 8000,
+      },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5, maxTokens: 512 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    await fs.mkdir(paths.sessionsDir, { recursive: true });
+    await fs.writeFile(path.join(config.loop.workspaceDir, "big.txt"), "z".repeat(50_000), "utf8");
+    const sessionId = "session-context";
+    const oldMessages = [];
+    for (let turn = 1; turn <= 8; turn += 1) {
+      oldMessages.push({ role: "user", content: `OLD-TURN-${turn} ${"u".repeat(4000)}` });
+      oldMessages.push({ role: "assistant", content: `old reply ${turn} ${"a".repeat(1000)}` });
+    }
+    await fs.writeFile(
+      path.join(paths.sessionsDir, `${sessionId}.json`),
+      JSON.stringify({ sessionId, messages: oldMessages }),
+      "utf8",
+    );
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId,
+      message: "YOUR MISSION: read big.txt",
+      timeoutMs: 5000,
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(model.requests.length, 2);
+    assert.equal(resolveContextWindowTokens(config), 8000);
+
+    const first = model.requests[0].body;
+    const promptTokens = first.messages.reduce(
+      (sum, message) => sum + estimateMessageTokens(message),
+      0,
+    );
+    const toolsTokens = estimateTokens(first.tools);
+    assert.ok(promptTokens + toolsTokens + first.max_tokens + 512 <= 8000);
+    assert.equal(first.messages[0].role, "system");
+    assert.equal(first.messages[first.messages.length - 1].role, "user");
+    assert.ok(!JSON.stringify(first.messages).includes("OLD-TURN-1"));
+    assert.ok(JSON.stringify(first.messages).includes("OLD-TURN-8"));
+
+    const toolMessage = model.requests[1].body.messages.find(
+      (message) => message.role === "tool" && message.name === "read_file",
+    );
+    assert.ok(toolMessage);
+    assert.ok(toolMessage.content.length <= MAX_TOOL_RESULT_CHARS);
+    assert.match(toolMessage.content, /tool result truncated: \d+ characters omitted/);
+    const transcript = JSON.parse(
+      await fs.readFile(path.join(paths.sessionsDir, `${sessionId}.json`), "utf8"),
+    );
+    const savedTool = transcript.messages.find((message) => message.role === "tool");
+    assert.ok(savedTool.content.length <= MAX_TOOL_RESULT_CHARS);
   } finally {
     await model.close();
     await fs.rm(tmp, { recursive: true, force: true });

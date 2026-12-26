@@ -50,6 +50,10 @@ Quota is optional and off by default. Set `loop.dailyHoursMin`,
 `loop.dailyHoursMax`, or `loop.totalHoursGoal` to a value above 0 to turn on a
 daily limit or a total goal. A value of 0 means no quota.
 
+Set `model.contextWindowTokens` to the model context window in tokens (default
+32000). NightClaw trims old turns, caps tool results and leaves space for the
+reply to stay inside this limit.
+
 Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 `NIGHTCLAW_STATE_DIR`, `NIGHTCLAW_LOOP_STATE_DIR`, `NIGHTCLAW_GATEWAY_PORT`,
 `NIGHTCLAW_GATEWAY_HOST`, `NIGHTCLAW_WORKSPACE_DIR`, `NIGHTCLAW_MODEL`,

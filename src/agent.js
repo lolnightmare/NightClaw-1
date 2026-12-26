@@ -7,6 +7,15 @@ import { readJsonFile, sanitizeId, writeJsonFile } from "./util.js";
 
 const SCREENSHOT_PLACEHOLDER = "[screenshot image omitted]";
 
+export const MAX_TOOL_RESULT_CHARS = 12_000;
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
+const REPLY_SAFETY_TOKENS = 512;
+const IMAGE_MESSAGE_TOKENS = 1024;
+const MESSAGE_OVERHEAD_TOKENS = 4;
+const SHRUNK_TOOL_RESULT = "[earlier tool result omitted to fit the context window]";
+const TOOL_RESULT_CUT_PREFIX = "\n…[tool result truncated: ";
+const TOOL_RESULT_CUT_SUFFIX = " characters omitted]";
+
 /**
  * @param {any} value
  * @returns {string}
@@ -16,6 +25,82 @@ function safeOutput(value) {
     return value;
   }
   return JSON.stringify(value ?? null);
+}
+
+/**
+ * Cut an oversized tool result and add a clear note about the cut.
+ * @param {string} text
+ * @param {number} [maxChars]
+ * @returns {string}
+ */
+export function capToolResult(text, maxChars = MAX_TOOL_RESULT_CHARS) {
+  if (typeof text !== "string" || text.length <= maxChars) {
+    return text;
+  }
+  let keep = Math.max(0, maxChars - 64);
+  let note = "";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const omitted = text.length - keep;
+    note = `${TOOL_RESULT_CUT_PREFIX}${omitted}${TOOL_RESULT_CUT_SUFFIX}`;
+    keep = Math.max(0, maxChars - note.length);
+  }
+  const omitted = text.length - keep;
+  note = `${TOOL_RESULT_CUT_PREFIX}${omitted}${TOOL_RESULT_CUT_SUFFIX}`;
+  const body = text.slice(0, Math.max(0, maxChars - note.length));
+  return `${body}${note}`;
+}
+
+/**
+ * Estimate prompt tokens from text and message shape. Text uses a simple
+ * four-characters-per-token estimate; images use a fixed estimate.
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function estimateTokens(value) {
+  if (typeof value === "string") {
+    return Math.ceil(value.length / 4);
+  }
+  if (Array.isArray(value)) {
+    let total = 0;
+    for (const item of value) {
+      total += estimateTokens(item);
+    }
+    return total;
+  }
+  if (value && typeof value === "object") {
+    const record = /** @type {Record<string, unknown>} */ (value);
+    if (record.type === "image_url") {
+      return IMAGE_MESSAGE_TOKENS;
+    }
+    let total = 0;
+    for (const item of Object.values(record)) {
+      total += estimateTokens(item);
+    }
+    return total;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * @param {any} message
+ * @returns {number}
+ */
+export function estimateMessageTokens(message) {
+  return MESSAGE_OVERHEAD_TOKENS + estimateTokens(message);
+}
+
+/**
+ * @param {any} config
+ * @returns {number}
+ */
+export function resolveContextWindowTokens(config) {
+  const value = Number(config?.model?.contextWindowTokens);
+  return Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
 /**
@@ -83,30 +168,83 @@ async function loadTranscript(transcriptFile, systemPrompt) {
 }
 
 /**
+ * @param {any} message
+ * @returns {boolean}
+ */
+function isTurnStart(message) {
+  return Boolean(message) && message.role === "user" && !hasImagePart(message);
+}
+
+/**
  * Trim old history from the front while keeping the system prompt and the
- * latest messages. Cuts only at turn boundaries (a user message), so an
- * assistant tool call is never separated from its tool reply.
+ * newest turn. Cuts only at turn boundaries (a user message), so an
+ * assistant tool call is never separated from its tool reply. Applies both
+ * the message count limit and the estimated prompt token budget.
  * @param {any[]} messages
  * @param {number} maxMessages
+ * @param {number} [maxTokens]
+ * @returns {any[]}
  */
-function trimMessages(messages, maxMessages) {
-  if (messages.length <= maxMessages) {
-    return messages;
-  }
+export function trimMessages(messages, maxMessages, maxTokens = Infinity) {
   const system = messages.filter((message) => message.role === "system");
   const rest = messages.filter((message) => message.role !== "system");
+  /** @type {number[]} */
+  const turnStarts = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    if (isTurnStart(rest[index])) {
+      turnStarts.push(index);
+    }
+  }
+  const latestTurnStart = turnStarts.length > 0 ? turnStarts[turnStarts.length - 1] : 0;
   const limit = Math.max(1, maxMessages - system.length);
-  if (rest.length <= limit) {
-    return [...system, ...rest];
+  let start = 0;
+  if (rest.length > limit) {
+    const countStart = rest.length - limit;
+    const nextStart = turnStarts.find((index) => index >= countStart);
+    start = nextStart ?? latestTurnStart;
   }
-  let start = rest.length - limit;
-  while (start < rest.length && rest[start].role !== "user") {
-    start += 1;
+  if (Number.isFinite(maxTokens) && maxTokens > 0) {
+    const systemTokens = system.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+    const prefix = new Array(rest.length + 1).fill(0);
+    for (let index = 0; index < rest.length; index += 1) {
+      prefix[index + 1] = prefix[index] + estimateMessageTokens(rest[index]);
+    }
+    while (start < latestTurnStart) {
+      const total = systemTokens + prefix[rest.length] - prefix[start];
+      if (total <= maxTokens) {
+        break;
+      }
+      const nextStart = turnStarts.find((index) => index > start);
+      if (nextStart === undefined || nextStart > latestTurnStart) {
+        break;
+      }
+      start = nextStart;
+    }
   }
-  if (start >= rest.length) {
-    start = rest.length - 1;
+  const trimmed = [...system, ...rest.slice(start)];
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+    return trimmed;
   }
-  return [...system, ...rest.slice(start)];
+  let total = trimmed.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
+  if (total <= maxTokens) {
+    return trimmed;
+  }
+  // The newest turn alone is too large. Shorten its oldest tool results
+  // first, but keep every tool reply attached to its tool call.
+  for (let index = 0; index < trimmed.length && total > maxTokens; index += 1) {
+    const message = trimmed[index];
+    if (!message || message.role !== "tool" || typeof message.content !== "string") {
+      continue;
+    }
+    if (message.content.length <= SHRUNK_TOOL_RESULT.length) {
+      continue;
+    }
+    const before = estimateMessageTokens(message);
+    const replacement = { ...message, content: SHRUNK_TOOL_RESULT };
+    trimmed[index] = replacement;
+    total += estimateMessageTokens(replacement) - before;
+  }
+  return trimmed;
 }
 
 /**
@@ -171,12 +309,19 @@ export async function runAgentTurn(options) {
   });
   const maxSteps = Math.max(1, Number(config.agent?.maxToolSteps ?? 24));
   const maxTranscriptMessages = Math.max(20, Number(config.agent?.maxTranscriptMessages ?? 160));
+  const contextWindowTokens = resolveContextWindowTokens(config);
+  const replyTokens = Math.max(1, Number(config.agent?.maxTokens) || 2048);
+  const toolDefinitionTokens = estimateTokens(tools.definitions);
+  const maxPromptTokens = Math.max(
+    256,
+    contextWindowTokens - replyTokens - REPLY_SAFETY_TOKENS - toolDefinitionTokens,
+  );
 
   const save = async () => {
     await writeJsonFile(transcriptFile, {
       sessionId: options.sessionId,
       updatedAt: now(),
-      messages: sanitizeForStorage(trimMessages(messages, maxTranscriptMessages)),
+      messages: sanitizeForStorage(trimMessages(messages, maxTranscriptMessages, maxPromptTokens)),
     });
   };
 
@@ -187,7 +332,7 @@ export async function runAgentTurn(options) {
       }
       const assistant = await chatCompletion({
         config,
-        messages: trimMessages(messages, maxTranscriptMessages),
+        messages: trimMessages(messages, maxTranscriptMessages, maxPromptTokens),
         tools: tools.definitions,
         signal: controller.signal,
         fetchImpl: options.fetchImpl,
@@ -231,7 +376,7 @@ export async function runAgentTurn(options) {
           role: "tool",
           tool_call_id: call.id,
           name,
-          content: safeOutput(result),
+          content: capToolResult(safeOutput(result)),
           createdAt: now(),
         });
         if (name === "screen_screenshot" && result && result.ok === true && typeof result.path === "string") {

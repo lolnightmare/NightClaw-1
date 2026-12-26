@@ -39,6 +39,7 @@ export const DEFAULT_CONFIG = {
     apiKey: "",
     model: "local",
     timeoutMs: 120000,
+    contextWindowTokens: 32000,
   },
   loop: {
     dailyHoursMin: 0,
@@ -260,6 +261,12 @@ export function normalizeConfig(raw, context) {
     apiKey: expandEnvRefs(String(merged.model.apiKey ?? ""), env),
     model: String(merged.model.model || "").trim() || String(DEFAULT_CONFIG.model.model),
     timeoutMs: numberOr(merged.model.timeoutMs, DEFAULT_CONFIG.model.timeoutMs, 1000, 3_600_000),
+    contextWindowTokens: numberOr(
+      merged.model.contextWindowTokens,
+      DEFAULT_CONFIG.model.contextWindowTokens,
+      0,
+      10_000_000,
+    ),
   };
 
   const loop = {
