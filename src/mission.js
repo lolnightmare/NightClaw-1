@@ -1,4 +1,4 @@
-import { normalizeQuota } from "./quota.js";
+import { formatHours, normalizeQuota } from "./quota.js";
 import { truncate } from "./util.js";
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
@@ -80,22 +80,19 @@ function hasDailyQuota(quota) {
 }
 
 /**
+ * @param {any} state
  * @param {{ dailyHoursMin: number, dailyHoursMax: number, totalHoursGoal: number }} quota
  * @returns {string[]}
  */
-function quotaTargetLines(quota) {
+function hoursSummaryLines(state, quota) {
   const lines = [];
   if (hasDailyQuota(quota)) {
-    lines.push(
-      quota.dailyHoursMin > 0 && quota.dailyHoursMax > 0
-        ? `Daily quota: ${quota.dailyHoursMin} to ${quota.dailyHoursMax} hours of work each day.`
-        : quota.dailyHoursMax > 0
-          ? `Daily quota: ${quota.dailyHoursMax} hours of work each day.`
-          : `Daily quota: at least ${quota.dailyHoursMin} hours of work each day.`,
-    );
+    const cap = quota.dailyHoursMax > 0 ? ` of ${quota.dailyHoursMax}h daily cap` : " today";
+    const minimum = quota.dailyHoursMin > 0 ? ` (minimum ${quota.dailyHoursMin}h)` : "";
+    lines.push(`Hours today: ${formatHours(state.workMsToday ?? 0)}${cap}${minimum}`);
   }
   if (quota.totalHoursGoal > 0) {
-    lines.push(`Total goal: ${quota.totalHoursGoal} hours.`);
+    lines.push(`Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h goal`);
   }
   return lines;
 }
@@ -113,9 +110,18 @@ export function buildSystemPrompt(context) {
     `Workspace: ${workspaceDir}`,
     `Loop state folder: ${context.paths.stateDir}`,
   ];
-  lines.push(
-    ...quotaTargetLines(quota),
-  );
+  if (hasDailyQuota(quota)) {
+    lines.push(
+      quota.dailyHoursMin > 0 && quota.dailyHoursMax > 0
+        ? `Daily quota: ${quota.dailyHoursMin} to ${quota.dailyHoursMax} hours of work each day.`
+        : quota.dailyHoursMax > 0
+          ? `Daily quota: ${quota.dailyHoursMax} hours of work each day.`
+          : `Daily quota: at least ${quota.dailyHoursMin} hours of work each day.`,
+    );
+  }
+  if (quota.totalHoursGoal > 0) {
+    lines.push(`Total goal: ${quota.totalHoursGoal} hours.`);
+  }
   lines.push(
     "",
     "Rules:",
@@ -152,7 +158,7 @@ export function buildTurnMessage(mission, state, turnNumber, config) {
     `Session: ${state.sessionId}`,
     `Turn: ${turnNumber}`,
     `Completed turns today: ${state.turnsToday}`,
-    ...quotaTargetLines(quota),
+    ...hoursSummaryLines(state, quota),
     lastResult ? `Last turn result:\n${truncate(lastResult, 1_500)}` : "Last turn result: none yet",
   ];
   if (typeof state.wakeAt === "number") {
@@ -184,7 +190,7 @@ export function formatLoopMemoryNote(state, reason, at, config) {
     `- Stopped at: ${new Date(at).toISOString()}`,
     `- Reason: ${reason}`,
     `- Turns today: ${state.turnsToday} (total ${state.turnsTotal})`,
-    ...quotaTargetLines(quota).map((line) => `- ${line}`),
+    ...hoursSummaryLines(state, quota).map((line) => `- ${line}`),
     state.wakeAt
       ? `- Scheduled wake: ${new Date(state.wakeAt).toISOString()}`
       : "- Scheduled wake: none",
@@ -212,7 +218,7 @@ export function formatRestNote(state, at, wakeAt, config) {
     `- Rest started at: ${new Date(at).toISOString()}`,
     `- Scheduled wake: ${new Date(wakeAt).toISOString()}`,
     `- Turns today: ${state.turnsToday} (total ${state.turnsTotal})`,
-    ...quotaTargetLines(quota).map((line) => `- ${line}`),
+    ...hoursSummaryLines(state, quota).map((line) => `- ${line}`),
     "",
     "## Last result",
     String(state.lastOutput ?? "").trim() || "(none)",

@@ -156,25 +156,8 @@ test("mission extraction, stop markers, day boundaries and generic prompts", () 
     loop: { dailyHoursMin: 10, dailyHoursMax: 13, totalHoursGoal: 184, workspaceDir: "/work/app" },
   };
   const message = buildTurnMessage("YOUR MISSION: ship", state, 3, quotaConfig);
-  assert.match(message, /Daily quota: 10 to 13 hours/);
-  assert.match(message, /Total goal: 184 hours/);
-  assert.doesNotMatch(message, /Hours today:|Hours total:|remaining|1\.00h|2\.00h/iu);
-  const maxOnly = buildTurnMessage(
-    "YOUR MISSION: ship",
-    state,
-    3,
-    { loop: { dailyHoursMax: 13 } },
-  );
-  assert.match(maxOnly, /Daily quota: 13 hours of work each day\./);
-  assert.doesNotMatch(maxOnly, /Total goal:|Hours today:|Hours total:/);
-  const minOnly = buildTurnMessage(
-    "YOUR MISSION: ship",
-    state,
-    3,
-    { loop: { dailyHoursMin: 10 } },
-  );
-  assert.match(minOnly, /Daily quota: 10 to 10 hours of work each day\./);
-  assert.doesNotMatch(minOnly, /Total goal:|Hours today:|Hours total:/);
+  assert.match(message, /Hours today: 1\.00h of 13h daily cap/);
+  assert.match(message, /Hours total: 2\.00h of 184h goal/);
   const system = buildSystemPrompt({
     config: quotaConfig,
     paths: { stateDir: "/state" },
@@ -190,12 +173,10 @@ test("mission extraction, stop markers, day boundaries and generic prompts", () 
     quotaConfig,
   );
   assert.match(stopNote, /Reason: QUOTA DONE/);
-  assert.match(stopNote, /Daily quota: 10 to 13 hours/);
-  assert.match(stopNote, /Total goal: 184 hours/);
-  assert.doesNotMatch(stopNote, /Hours today:|Hours total:|1\.00h|2\.00h/iu);
+  assert.match(stopNote, /Hours today: 1\.00h of 13h/);
   assert.match(stopNote, /Scheduled wake: 1970-01-01T00:00:00\.042Z/);
   const plainNote = formatLoopMemoryNote({ ...state, wakeAt: null }, "DAY DONE", 1000, plainConfig);
-  assert.doesNotMatch(plainNote, /Hours today:|Hours total:|Daily quota|Total goal/);
+  assert.doesNotMatch(plainNote, /Hours today:|Hours total:/);
   const restNote = formatRestNote(state, 1000, 2000, quotaConfig);
   assert.match(restNote, /rest memory note/);
   assert.match(restNote, /Scheduled wake: 1970-01-01T00:00:02\.000Z/);
