@@ -533,3 +533,213 @@ test("context window budget trims old history and caps large tool results", asyn
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("loaded tool results are capped and trimmed before they are sent", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ res }) => {
+    sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Turn 2 done." } }] });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(paths.sessionsDir, { recursive: true });
+    const sessionId = "nightclaw-loop-2026-12-26";
+    const oldMessages = [
+      { role: "user", content: "YOUR MISSION: work" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "old_1", type: "function", function: { name: "shell", arguments: "{}" } },
+          { id: "old_2", type: "function", function: { name: "shell", arguments: "{}" } },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "old_1",
+        name: "shell",
+        content: JSON.stringify({ ok: true, stdout: "a".repeat(20_908) }),
+      },
+      {
+        role: "tool",
+        tool_call_id: "old_2",
+        name: "shell",
+        content: JSON.stringify({ ok: true, stdout: "b".repeat(18_801) }),
+      },
+      { role: "assistant", content: "Old turn done." },
+    ];
+    await fs.writeFile(
+      path.join(paths.sessionsDir, `${sessionId}.json`),
+      JSON.stringify({ sessionId, messages: oldMessages }),
+      "utf8",
+    );
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId,
+      message: "Turn 2 prompt",
+      timeoutMs: 5000,
+    });
+    assert.equal(result.exitCode, 0);
+    const body = model.requests[0].body;
+    const toolMessages = body.messages.filter((message) => message.role === "tool");
+    assert.equal(toolMessages.length, 2);
+    for (const toolMessage of toolMessages) {
+      assert.ok(toolMessage.content.length <= MAX_TOOL_RESULT_CHARS);
+      assert.match(toolMessage.content, /tool result truncated: \d+ characters omitted/);
+      const hasCall = body.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          Array.isArray(message.tool_calls) &&
+          message.tool_calls.some((call) => call.id === toolMessage.tool_call_id),
+      );
+      assert.equal(hasCall, true);
+    }
+    const promptTokens = body.messages.reduce(
+      (sum, message) => sum + estimateMessageTokens(message),
+      0,
+    );
+    assert.ok(promptTokens + estimateTokens(body.tools) + body.max_tokens + 512 <= 32000);
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a 128 KB session file still sends a prompt inside the default 32k window", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ res }) => {
+    sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Turn 2 done." } }] });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    assert.equal(config.model.contextWindowTokens, 32000);
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(paths.sessionsDir, { recursive: true });
+    const sessionId = "nightclaw-loop-2026-12-26";
+    const oldMessages = [{ role: "user", content: "YOUR MISSION: work" }];
+    for (let step = 0; step < 33; step += 1) {
+      const size = step === 0 ? 20_908 : step === 1 ? 18_801 : 3_000;
+      oldMessages.push({
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: `call_${step}`, type: "function", function: { name: "shell", arguments: "{}" } },
+        ],
+      });
+      oldMessages.push({
+        role: "tool",
+        tool_call_id: `call_${step}`,
+        name: "shell",
+        content: JSON.stringify({ ok: true, stdout: "x".repeat(size) }),
+      });
+    }
+    oldMessages.push({ role: "assistant", content: "Old turn done." });
+    assert.equal(oldMessages.length, 68);
+    const storedPath = path.join(paths.sessionsDir, `${sessionId}.json`);
+    const storedText = JSON.stringify({ sessionId, messages: oldMessages });
+    assert.ok(Buffer.byteLength(storedText) > 128 * 1024);
+    await fs.writeFile(storedPath, storedText, "utf8");
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId,
+      message: "Turn 2 prompt",
+      timeoutMs: 5000,
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.output, "Turn 2 done.");
+    const body = model.requests[0].body;
+    const promptTokens = body.messages.reduce(
+      (sum, message) => sum + estimateMessageTokens(message),
+      0,
+    );
+    assert.ok(promptTokens + estimateTokens(body.tools) + body.max_tokens + 512 <= 32000);
+    assert.equal(body.messages[0].role, "system");
+    assert.equal(body.messages[body.messages.length - 1].role, "user");
+    assert.match(body.messages[body.messages.length - 1].content, /Turn 2 prompt/);
+    for (const toolMessage of body.messages.filter((message) => message.role === "tool")) {
+      assert.ok(toolMessage.content.length <= MAX_TOOL_RESULT_CHARS);
+      const hasCall = body.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          Array.isArray(message.tool_calls) &&
+          message.tool_calls.some((call) => call.id === toolMessage.tool_call_id),
+      );
+      assert.equal(hasCall, true);
+    }
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a large newest turn drops old tool results but keeps each call with its reply", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ request, res }) => {
+    const toolReplies = request.messages.filter((message) => message.role === "tool");
+    if (toolReplies.length > 0) {
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Done. TASK COMPLETE" } }] });
+      return;
+    }
+    const calls = Array.from({ length: 10 }, (_, index) => ({
+      id: `call_${index}`,
+      type: "function",
+      function: { name: "read_file", arguments: JSON.stringify({ path: "big.txt" }) },
+    }));
+    sendJson(res, 200, {
+      choices: [{ message: { role: "assistant", content: "", tool_calls: calls } }],
+    });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 3, turnTimeoutSeconds: 5, maxTokens: 512 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(config.loop.workspaceDir, "big.txt"), "z".repeat(50_000), "utf8");
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-large-turn",
+      message: "YOUR MISSION: read files",
+      timeoutMs: 5000,
+    });
+    assert.equal(result.exitCode, 0);
+    assert.match(result.output, /TASK COMPLETE/);
+    assert.equal(model.requests.length, 2);
+    const body = model.requests[1].body;
+    const promptTokens = body.messages.reduce(
+      (sum, message) => sum + estimateMessageTokens(message),
+      0,
+    );
+    assert.ok(promptTokens + estimateTokens(body.tools) + body.max_tokens + 512 <= 32000);
+    const assistant = body.messages.find(
+      (message) => message.role === "assistant" && Array.isArray(message.tool_calls),
+    );
+    assert.ok(assistant);
+    assert.equal(assistant.tool_calls.length, 10);
+    const toolMessages = body.messages.filter((message) => message.role === "tool");
+    assert.equal(toolMessages.length, 10);
+    for (const toolMessage of toolMessages) {
+      assert.ok(toolMessage.content.length <= MAX_TOOL_RESULT_CHARS);
+      assert.ok(assistant.tool_calls.some((call) => call.id === toolMessage.tool_call_id));
+    }
+    assert.ok(
+      toolMessages.some((message) => /omitted to fit the context window/.test(message.content)),
+    );
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

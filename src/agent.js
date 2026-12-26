@@ -12,7 +12,8 @@ const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
 const REPLY_SAFETY_TOKENS = 512;
 const IMAGE_MESSAGE_TOKENS = 1024;
 const MESSAGE_OVERHEAD_TOKENS = 4;
-const SHRUNK_TOOL_RESULT = "[earlier tool result omitted to fit the context window]";
+const CHARS_PER_TOKEN = 3;
+const SHRUNK_TOOL_RESULT = "[older tool result omitted to fit the context window]";
 const TOOL_RESULT_CUT_PREFIX = "\n…[tool result truncated: ";
 const TOOL_RESULT_CUT_SUFFIX = " characters omitted]";
 
@@ -58,12 +59,12 @@ export function capToolResult(text, maxChars = MAX_TOOL_RESULT_CHARS) {
  */
 export function estimateTokens(value) {
   if (typeof value === "string") {
-    return Math.ceil(value.length / 4);
+    return Math.ceil(value.length / CHARS_PER_TOKEN);
   }
   if (Array.isArray(value)) {
-    let total = 0;
+    let total = 2;
     for (const item of value) {
-      total += estimateTokens(item);
+      total += 1 + estimateTokens(item);
     }
     return total;
   }
@@ -72,9 +73,9 @@ export function estimateTokens(value) {
     if (record.type === "image_url") {
       return IMAGE_MESSAGE_TOKENS;
     }
-    let total = 0;
-    for (const item of Object.values(record)) {
-      total += estimateTokens(item);
+    let total = 2;
+    for (const [key, item] of Object.entries(record)) {
+      total += 2 + estimateTokens(key) + estimateTokens(item);
     }
     return total;
   }
@@ -155,16 +156,35 @@ function stripEarlierImages(messages) {
 
 /**
  * Load the saved transcript for a session and refresh its system prompt.
+ * Cap loaded tool results and trim the loaded history with the same token
+ * budget as the live turn before it is sent.
  * @param {string} transcriptFile
  * @param {string} systemPrompt
+ * @param {number} maxMessages
+ * @param {number} maxTokens
  */
-async function loadTranscript(transcriptFile, systemPrompt) {
+async function loadTranscript(transcriptFile, systemPrompt, maxMessages, maxTokens) {
   const saved = await readJsonFile(transcriptFile, null);
   const history = Array.isArray(saved?.messages) ? saved.messages : [];
   const withoutSystem = history
     .filter((message) => message && typeof message === "object" && message.role !== "system")
-    .map((message) => replaceImages(message, SCREENSHOT_PLACEHOLDER));
-  return [{ role: "system", content: systemPrompt }, ...withoutSystem];
+    .map((message) => {
+      const normalized = replaceImages(message, SCREENSHOT_PLACEHOLDER);
+      if (normalized.role !== "tool") {
+        return normalized;
+      }
+      const content =
+        typeof normalized.content === "string"
+          ? normalized.content
+          : safeOutput(normalized.content ?? "");
+      const capped = capToolResult(content);
+      return capped === normalized.content ? normalized : { ...normalized, content: capped };
+    });
+  return trimMessages(
+    [{ role: "system", content: systemPrompt }, ...withoutSystem],
+    maxMessages,
+    maxTokens,
+  );
 }
 
 /**
@@ -222,6 +242,18 @@ export function trimMessages(messages, maxMessages, maxTokens = Infinity) {
     }
   }
   const trimmed = [...system, ...rest.slice(start)];
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const message = trimmed[index];
+    if (!message || message.role !== "tool") {
+      continue;
+    }
+    const content =
+      typeof message.content === "string" ? message.content : safeOutput(message.content ?? "");
+    const capped = capToolResult(content);
+    if (capped !== message.content) {
+      trimmed[index] = { ...message, content: capped };
+    }
+  }
   if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
     return trimmed;
   }
@@ -293,9 +325,6 @@ export async function runAgentTurn(options) {
     paths,
     cwd: options.cwd ?? config.loop?.workspaceDir ?? process.cwd(),
   });
-  const messages = await loadTranscript(transcriptFile, systemPrompt);
-  messages.push({ role: "user", content: String(options.message ?? ""), createdAt: now() });
-
   const tools = createToolExecutor({
     config,
     paths,
@@ -316,6 +345,13 @@ export async function runAgentTurn(options) {
     256,
     contextWindowTokens - replyTokens - REPLY_SAFETY_TOKENS - toolDefinitionTokens,
   );
+  const messages = await loadTranscript(
+    transcriptFile,
+    systemPrompt,
+    maxTranscriptMessages,
+    maxPromptTokens,
+  );
+  messages.push({ role: "user", content: String(options.message ?? ""), createdAt: now() });
 
   const save = async () => {
     await writeJsonFile(transcriptFile, {
