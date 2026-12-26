@@ -11,8 +11,8 @@ import { localDayKey } from "./mission.js";
 import { captureScreenshot, runKeyboardAction, runMouseAction } from "./desktop.js";
 import { readLoopState } from "./loop-state.js";
 import { summarizeQuota } from "./quota.js";
-import { readJsonFile, readTextFile, sanitizeId, tailText, writeJsonFile } from "./util.js";
-import { redactConfig } from "./config.js";
+import { contentToText, readJsonFile, readTextFile, sanitizeId, tailText, writeFileAtomic, writeJsonFile } from "./util.js";
+import { redactConfig, resolvePaths } from "./config.js";
 import { createPluginManager } from "./plugins/runtime.js";
 import { createSkillManager } from "./skills/runtime.js";
 
@@ -20,6 +20,7 @@ const UI_DIR = fileURLToPath(new URL("../ui", import.meta.url));
 const PACKAGE_FILE = fileURLToPath(new URL("../package.json", import.meta.url));
 const ENTRY_FILE = fileURLToPath(new URL("../nightclaw.mjs", import.meta.url));
 const MAX_NOTE_CHARS = 6000;
+const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
 /**
  * @param {http.ServerResponse} res
@@ -50,16 +51,39 @@ function sendJson(res, status, payload) {
 }
 
 /**
- * Read the full request body as text.
+ * Read the full request body as text. Rejects bodies above
+ * MAX_REQUEST_BODY_BYTES with the error "request body too large".
  * @param {http.IncomingMessage} req
  * @returns {Promise<string>}
  */
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
     const chunks = [];
-    req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    let total = 0;
+    let settled = false;
+    const fail = (/** @type {Error} */ error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      total += buffer.length;
+      if (total > MAX_REQUEST_BODY_BYTES) {
+        fail(new Error("request body too large"));
+        req.resume?.();
+        return;
+      }
+      chunks.push(buffer);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (error) => fail(error));
   });
 }
 
@@ -118,6 +142,7 @@ export function createLoopController(options) {
           NIGHTCLAW_LOOP_STATE_DIR: paths.stateDir,
           NIGHTCLAW_WORKSPACE_DIR: config.loop.workspaceDir,
           ...(configPath ? { NIGHTCLAW_CONFIG_PATH: configPath } : {}),
+          ...(process.platform === "linux" && !env.DISPLAY ? { DISPLAY: ":1" } : {}),
         },
         stdio: "ignore",
       });
@@ -156,17 +181,7 @@ export function createLoopController(options) {
 
   const status = () => ({ ...info });
 
-  const kill = () => {
-    if (child && info.running) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // The child already exited.
-      }
-    }
-  };
-
-  return { start, stop, status, kill };
+  return { start, stop, status };
 }
 
 /**
@@ -191,7 +206,8 @@ export async function startControlUiServer(options) {
   const port = options.port ?? config.gateway.port ?? 18789;
   const now = options.now ?? Date.now;
 
-  const configPath = options.configPath ?? config.configPath ?? env.NIGHTCLAW_CONFIG_PATH ?? path.join(paths.home ?? paths.stateDir, "nightclaw.json");
+  const configPath =
+    options.configPath ?? config.configPath ?? env.NIGHTCLAW_CONFIG_PATH ?? resolvePaths(env).configPath;
   const readRawConfig = async () => {
     try {
       const parsed = JSON.parse(await fs.readFile(configPath, "utf8"));
@@ -201,8 +217,7 @@ export async function startControlUiServer(options) {
     }
   };
   const writeRawConfig = async (raw) => {
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+    await writeFileAtomic(configPath, `${JSON.stringify(raw, null, 2)}\n`);
   };
   const ensureToken = async () => {
     if (typeof config.gateway.token === "string" && config.gateway.token) return config.gateway.token;
@@ -352,12 +367,7 @@ export async function startControlUiServer(options) {
       const sliced = filtered.slice(-safeLimit);
       messages = sliced.map((message) => {
         const role = String(message.role ?? "");
-        const text =
-          typeof message.content === "string"
-            ? message.content
-            : message.content === null || message.content === undefined
-              ? ""
-              : String(message.content);
+        const text = contentToText(message.content);
         const time =
           typeof message.createdAt === "number"
             ? message.createdAt
@@ -523,9 +533,12 @@ export async function startControlUiServer(options) {
     }
     return out;
   }
+  async function fetchWithTimeout(url, timeoutMs = 15_000) {
+    return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  }
   async function fetchCatalog(url, kind) {
     try {
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       const entries = Array.isArray(json?.plugins) ? json.plugins : (Array.isArray(json) ? json : []);
@@ -570,7 +583,7 @@ export async function startControlUiServer(options) {
     }
     // ClawHub public plugin feed (only when reachable)
     try {
-      const res = await fetch(CLAWHUB_URL);
+      const res = await fetchWithTimeout(CLAWHUB_URL);
       if (res.ok) {
         const json = await res.json();
         const rawEntries = Array.isArray(json?.entries) ? json.entries : [];
@@ -640,26 +653,19 @@ export async function startControlUiServer(options) {
         sendJson(res, 200, controller.stop());
         return;
       }
-      const chatGetPaths = new Set(["/api/chat", "/api/transcript", "/api/messages", "/api/conversation"]);
-      const chatPostPaths = new Set([
-        "/api/chat",
-        "/api/chat/send",
-        "/api/message",
-        "/api/messages",
-        "/api/send",
-      ]);
-      if (method === "GET" && chatGetPaths.has(pathname)) {
+      if (method === "GET" && pathname === "/api/chat") {
         const urlLimit = Number(url.searchParams.get("limit"));
         sendJson(res, 200, await chatPayload(Number.isFinite(urlLimit) && urlLimit > 0 ? urlLimit : 200));
         return;
       }
-      if (method === "POST" && chatPostPaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/chat") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const text = String(
@@ -676,12 +682,7 @@ export async function startControlUiServer(options) {
         sendJson(res, 200, { ok: true, queued: true, count: list.length });
         return;
       }
-      if (method === "POST" && chatGetPaths.has(pathname)) {
-        sendJson(res, 405, { error: "method not allowed" });
-        return;
-      }
-      const screenClickPaths = new Set(["/api/screen/click", "/api/click"]);
-      const screenTypePaths = new Set(["/api/screen/type", "/api/type", "/api/screen/type-text"]);
+
       if (method === "GET" && pathname === "/api/screen") {
         try {
           const buffer = await captureScreen();
@@ -699,13 +700,14 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      if (method === "POST" && screenClickPaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/screen/click") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const x = Number(body?.x);
@@ -733,14 +735,14 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      const screenMovePaths = new Set(["/api/screen/move", "/api/move"]);
-      if (method === "POST" && screenMovePaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/screen/move") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const x = Number(body?.x);
@@ -760,14 +762,14 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      const screenDragPaths = new Set(["/api/screen/drag", "/api/drag"]);
-      if (method === "POST" && screenDragPaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/screen/drag") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const from = body?.from && typeof body.from === "object" ? body.from : { x: body?.x1 ?? body?.fromX, y: body?.y1 ?? body?.fromY };
@@ -791,14 +793,14 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      const screenDoubleClickPaths = new Set(["/api/screen/double-click", "/api/double-click"]);
-      if (method === "POST" && screenDoubleClickPaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/screen/double-click") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const x = Number(body?.x);
@@ -818,13 +820,14 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      if (method === "POST" && screenTypePaths.has(pathname)) {
+      if (method === "POST" && pathname === "/api/screen/type") {
         let body = /** @type {any} */ ({});
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const text = String(body?.text ?? body?.message ?? body?.content ?? "").trim();
@@ -847,15 +850,7 @@ export async function startControlUiServer(options) {
         }
         return;
       }
-      if (method === "GET" && screenClickPaths.has(pathname)) {
-        sendJson(res, 405, { error: "method not allowed" });
-        return;
-      }
-      if (method === "GET" && screenTypePaths.has(pathname)) {
-        sendJson(res, 405, { error: "method not allowed" });
-        return;
-      }
-      if (method === "GET" && chatPostPaths.has(pathname) && !chatGetPaths.has(pathname)) {
+      if (method === "GET" && (pathname === "/api/screen/click" || pathname === "/api/screen/type")) {
         sendJson(res, 405, { error: "method not allowed" });
         return;
       }
@@ -873,8 +868,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         const summary = body?.url ? `install plugin from ${body.url}` : `install plugin from ${body?.path || ""}`;
@@ -946,8 +942,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         try {
@@ -963,8 +960,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         try {
@@ -981,8 +979,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         try {
@@ -998,8 +997,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         try {
@@ -1015,8 +1015,9 @@ export async function startControlUiServer(options) {
         try {
           const raw = await readRequestBody(req);
           body = raw.trim() ? JSON.parse(raw) : {};
-        } catch {
-          sendJson(res, 400, { error: "invalid JSON body" });
+        } catch (error) {
+          const tooLarge = error instanceof Error && error.message === "request body too large";
+          sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" });
           return;
         }
         try {
@@ -1041,10 +1042,10 @@ export async function startControlUiServer(options) {
       // auth
       if (method === "POST" && pathname === "/api/auth/login") {
         let body = /** @type {any} */ ({});
-        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch { sendJson(res, 400, { error: "invalid JSON body" }); return; }
+        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch (error) { const tooLarge = error instanceof Error && error.message === "request body too large"; sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" }); return; }
         const candidate = String(body?.token ?? body?.password ?? "");
         if (!tokenMatches(candidate)) { sendJson(res, 401, { error: "invalid token" }); return; }
-        res.setHeader("Set-Cookie", `nc_token=${encodeURIComponent(candidate)}; Path=/; HttpOnly; SameSite=Strict`);
+        res.setHeader("Set-Cookie", `nc_token=${encodeURIComponent(candidate)}; Path=/; HttpOnly; Secure; SameSite=Strict`);
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -1053,12 +1054,12 @@ export async function startControlUiServer(options) {
         return;
       }
       if (method === "GET" && pathname === "/api/config") {
-        sendJson(res, 200, { config: redactConfig(config), token: config.gateway.token });
+        sendJson(res, 200, { config: redactConfig(config) });
         return;
       }
       if (method === "POST" && pathname === "/api/config") {
         let body = /** @type {any} */ ({});
-        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch { sendJson(res, 400, { error: "invalid JSON body" }); return; }
+        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch (error) { const tooLarge = error instanceof Error && error.message === "request body too large"; sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" }); return; }
         const patch = {};
         if (body && typeof body === "object") {
           if (typeof body.requireAuthForLocal === "boolean") patch.requireAuthForLocal = body.requireAuthForLocal;
@@ -1091,7 +1092,7 @@ export async function startControlUiServer(options) {
       const approvalMatch = pathname.match(/^\/api\/approvals\/([^/]+)$/);
       if (method === "POST" && approvalMatch) {
         let body = /** @type {any} */ ({});
-        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch { sendJson(res, 400, { error: "invalid JSON body" }); return; }
+        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch (error) { const tooLarge = error instanceof Error && error.message === "request body too large"; sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" }); return; }
         const id = decodeURIComponent(approvalMatch[1]);
         const decision = body?.decision ?? body?.action ?? body?.choice ?? "allow";
         const ok = resolveApproval(id, decision);
@@ -1131,7 +1132,7 @@ export async function startControlUiServer(options) {
       }
       if (method === "POST" && pathname === "/api/plugins/marketplace/add") {
         let body = /** @type {any} */ ({});
-        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch { sendJson(res, 400, { error: "invalid JSON body" }); return; }
+        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch (error) { const tooLarge = error instanceof Error && error.message === "request body too large"; sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" }); return; }
         const urlValue = String(body?.url || "").trim();
         if (!urlValue) { sendJson(res, 400, { error: "url is required" }); return; }
         const extra = await readMarketplaceExtra();
@@ -1142,7 +1143,7 @@ export async function startControlUiServer(options) {
       }
       if (method === "POST" && pathname === "/api/plugins/marketplace/install") {
         let body = /** @type {any} */ ({});
-        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch { sendJson(res, 400, { error: "invalid JSON body" }); return; }
+        try { const raw = await readRequestBody(req); body = raw.trim() ? JSON.parse(raw) : {}; } catch (error) { const tooLarge = error instanceof Error && error.message === "request body too large"; sendJson(res, tooLarge ? 413 : 400, { error: tooLarge ? "request body too large" : "invalid JSON body" }); return; }
         const source = body?.source || body || {};
         // approval
         const approval = await requestApproval("plugin install", `install plugin ${source.name || ""}`, source);
@@ -1159,7 +1160,7 @@ export async function startControlUiServer(options) {
           for (const ref of refs) {
             const url = `https://github.com/${repo}/archive/refs/heads/${ref}.tar.gz`;
             try {
-              const res = await fetch(url);
+              const res = await fetchWithTimeout(url, 60_000);
               if (!res.ok) continue;
               const buffer = Buffer.from(await res.arrayBuffer());
               const tarball = path.join(temp, "repo.tar.gz");
@@ -1171,7 +1172,13 @@ export async function startControlUiServer(options) {
             } catch {}
           }
           if (!downloaded) throw new Error("failed to download plugin");
-          const pluginPath = subpath ? path.join(root, subpath) : root;
+          const resolvedRoot = path.resolve(root);
+          const pluginPath = subpath ? path.resolve(resolvedRoot, String(subpath)) : resolvedRoot;
+          const relative = path.relative(resolvedRoot, pluginPath);
+          if (relative.startsWith("..") || path.isAbsolute(relative)) {
+            sendJson(res, 400, { error: "invalid plugin path" });
+            return;
+          }
           await fs.access(pluginPath);
           const plugin = await plugins.installFromPath(pluginPath);
           // default disabled
@@ -1225,7 +1232,7 @@ export async function startControlUiServer(options) {
     loopController: controller,
     close: () =>
       new Promise((resolve) => {
-        controller.kill();
+        controller.stop();
         server.close(() => resolve(undefined));
         server.closeAllConnections?.();
       }),

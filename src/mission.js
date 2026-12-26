@@ -72,6 +72,32 @@ export function extractMission(text) {
 }
 
 /**
+ * @param {{ dailyHoursMin: number, dailyHoursMax: number, totalHoursGoal: number }} quota
+ * @returns {boolean}
+ */
+function hasDailyQuota(quota) {
+  return quota.dailyHoursMin > 0 || quota.dailyHoursMax > 0;
+}
+
+/**
+ * @param {any} state
+ * @param {{ dailyHoursMin: number, dailyHoursMax: number, totalHoursGoal: number }} quota
+ * @returns {string[]}
+ */
+function hoursSummaryLines(state, quota) {
+  const lines = [];
+  if (hasDailyQuota(quota)) {
+    const cap = quota.dailyHoursMax > 0 ? ` of ${quota.dailyHoursMax}h daily cap` : " today";
+    const minimum = quota.dailyHoursMin > 0 ? ` (minimum ${quota.dailyHoursMin}h)` : "";
+    lines.push(`Hours today: ${formatHours(state.workMsToday ?? 0)}${cap}${minimum}`);
+  }
+  if (quota.totalHoursGoal > 0) {
+    lines.push(`Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h goal`);
+  }
+  return lines;
+}
+
+/**
  * @param {{ config?: any, paths: { stateDir: string }, cwd?: string }} context
  * @returns {string}
  */
@@ -79,24 +105,37 @@ export function buildSystemPrompt(context) {
   const loop = context.config?.loop ?? {};
   const quota = normalizeQuota(loop);
   const workspaceDir = loop.workspaceDir || context.cwd || process.cwd();
-  return [
+  const lines = [
     "You are NightClaw, an autonomous coding agent.",
     `Workspace: ${workspaceDir}`,
     `Loop state folder: ${context.paths.stateDir}`,
-    `Daily quota: ${quota.dailyHoursMin} to ${quota.dailyHoursMax} hours of coding each day. Total goal: ${quota.totalHoursGoal} hours. Check the green timer.`,
+  ];
+  if (hasDailyQuota(quota)) {
+    lines.push(
+      quota.dailyHoursMin > 0 && quota.dailyHoursMax > 0
+        ? `Daily quota: ${quota.dailyHoursMin} to ${quota.dailyHoursMax} hours of work each day.`
+        : quota.dailyHoursMax > 0
+          ? `Daily quota: ${quota.dailyHoursMax} hours of work each day.`
+          : `Daily quota: at least ${quota.dailyHoursMin} hours of work each day.`,
+    );
+  }
+  if (quota.totalHoursGoal > 0) {
+    lines.push(`Total goal: ${quota.totalHoursGoal} hours.`);
+  }
+  lines.push(
     "",
     "Rules:",
     "- Follow the YOUR MISSION section in the user message.",
     "- Fix your own errors. Re-read the error, change the code or command, and test again.",
-    "- Write the devlog only when the game loads with no error. After that, wait for GitHub sync.",
-    "- Check the green timer. Stop at your own daily quota.",
-    "- Before a rest, write a memory note. The loop schedules the wake.",
+    "- Write a memory note before a pause or stop, and after a big decision.",
+    "- Decide your own pauses with schedule_task. Set afterMinutes and the task to do on wake. Use afterMinutes 0 to cancel a scheduled pause.",
     "- Use tools for real work. Do not claim a check passed unless you ran it and saw the result.",
     "- End your final reply with exactly one stop marker only when it is true: QUOTA DONE, DAY DONE, or TASK COMPLETE.",
     "- Stop when the stop file exists or the loop stops. Do not work around a stop.",
     "",
-    "Tools: screen_screenshot, mouse, keyboard, read_file, write_file, shell, memory_note.",
-  ].join("\n");
+    "Tools: screen_screenshot, mouse, keyboard, read_file, write_file, shell, memory_note, schedule_task.",
+  );
+  return lines.join("\n");
 }
 
 /**
@@ -119,18 +158,18 @@ export function buildTurnMessage(mission, state, turnNumber, config) {
     `Session: ${state.sessionId}`,
     `Turn: ${turnNumber}`,
     `Completed turns today: ${state.turnsToday}`,
-    `Hours today: ${formatHours(state.workMsToday ?? 0)} of ${quota.dailyHoursMax}h daily cap (minimum ${quota.dailyHoursMin}h)`,
-    `Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h goal`,
-    `Green timer: check it now. Your own daily quota is yours to track within ${quota.dailyHoursMin}-${quota.dailyHoursMax}h.`,
+    ...hoursSummaryLines(state, quota),
     lastResult ? `Last turn result:\n${truncate(lastResult, 1_500)}` : "Last turn result: none yet",
-    typeof state.wakeAt === "number"
-      ? `Scheduled wake: ${new Date(state.wakeAt).toISOString()}`
-      : "",
+  ];
+  if (typeof state.wakeAt === "number") {
+    lines.push(`Scheduled wake: ${new Date(state.wakeAt).toISOString()}`);
+  }
+  lines.push(
     "",
     "Continue the mission from this progress without repeating finished work.",
-    "Fix your own errors. Write the devlog only when the game loads with no error, then wait for GitHub sync.",
+    "Fix your own errors. Use tools for real work. Do not claim a check passed unless you ran it and saw the result.",
     "Reply with a short status. End with QUOTA DONE, DAY DONE, or TASK COMPLETE only when it is true for this mission.",
-  ].filter((line) => line !== "");
+  );
   return lines.join("\n");
 }
 
@@ -151,8 +190,7 @@ export function formatLoopMemoryNote(state, reason, at, config) {
     `- Stopped at: ${new Date(at).toISOString()}`,
     `- Reason: ${reason}`,
     `- Turns today: ${state.turnsToday} (total ${state.turnsTotal})`,
-    `- Hours today: ${formatHours(state.workMsToday ?? 0)} of ${quota.dailyHoursMax}h`,
-    `- Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h`,
+    ...hoursSummaryLines(state, quota).map((line) => `- ${line}`),
     state.wakeAt
       ? `- Scheduled wake: ${new Date(state.wakeAt).toISOString()}`
       : "- Scheduled wake: none",
@@ -180,8 +218,7 @@ export function formatRestNote(state, at, wakeAt, config) {
     `- Rest started at: ${new Date(at).toISOString()}`,
     `- Scheduled wake: ${new Date(wakeAt).toISOString()}`,
     `- Turns today: ${state.turnsToday} (total ${state.turnsTotal})`,
-    `- Hours today: ${formatHours(state.workMsToday ?? 0)} of ${quota.dailyHoursMax}h`,
-    `- Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h`,
+    ...hoursSummaryLines(state, quota).map((line) => `- ${line}`),
     "",
     "## Last result",
     String(state.lastOutput ?? "").trim() || "(none)",

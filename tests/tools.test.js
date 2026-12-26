@@ -23,13 +23,14 @@ async function setup(overrides = {}) {
   return { tmp, config, paths, executor };
 }
 
-test("tool definitions list the seven NightClaw tools", () => {
+test("tool definitions list the eight NightClaw tools", () => {
   const names = TOOL_DEFINITIONS.map((tool) => tool.function.name).sort();
   assert.deepEqual(names, [
     "keyboard",
     "memory_note",
     "mouse",
     "read_file",
+    "schedule_task",
     "screen_screenshot",
     "shell",
     "write_file",
@@ -133,7 +134,7 @@ test("memory_note appends to daily memory and progress without overwriting", asy
     assert.equal(progress.ok, true);
     assert.equal(paths.progressFile, progress.progressFile);
     const decision = await executor.execute("memory_note", {
-      note: "choose the green timer look",
+      note: "choose the layout look",
       kind: "decision",
     });
     assert.equal(decision.progressFile, undefined);
@@ -143,12 +144,12 @@ test("memory_note appends to daily memory and progress without overwriting", asy
     const daily = await fs.readFile(dailyFile, "utf8");
     assert.match(daily, /# NightClaw memory 2026-12-25/);
     assert.match(daily, /\[progress\] finished the timer fix/);
-    assert.match(daily, /\[decision\] choose the green timer look/);
+    assert.match(daily, /\[decision\] choose the layout look/);
     assert.match(daily, /\[progress\] default kind note/);
     const progressText = await fs.readFile(paths.progressFile, "utf8");
     assert.match(progressText, /finished the timer fix/);
     assert.match(progressText, /default kind note/);
-    assert.doesNotMatch(progressText, /choose the green timer look/);
+    assert.doesNotMatch(progressText, /choose the layout look/);
 
     await assert.rejects(
       () => executor.execute("memory_note", { note: "x", kind: "bad" }),
@@ -156,6 +157,77 @@ test("memory_note appends to daily memory and progress without overwriting", asy
     );
     await assert.rejects(() => executor.execute("memory_note", {}), /note is required/);
     await assert.rejects(() => executor.execute("unknown_tool", {}), /Unknown tool/);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("schedule_task writes rest-request.json and afterMinutes 0 cancels", async () => {
+  const { tmp, executor, paths } = await setup();
+  try {
+    const scheduled = await executor.execute("schedule_task", {
+      afterMinutes: 15,
+      task: "check the build",
+    });
+    assert.equal(scheduled.ok, true);
+    assert.equal(scheduled.scheduled, true);
+    assert.equal(scheduled.minutes, 15);
+    const saved = JSON.parse(await fs.readFile(paths.restRequestFile, "utf8"));
+    assert.equal(saved.minutes, 15);
+    assert.equal(saved.reason, "check the build");
+    assert.equal(saved.at, new Date(2026, 11, 25, 10, 30, 0).getTime());
+    assert.equal(saved.wakeAt, saved.at + 15 * 60_000);
+
+    const cancel = await executor.execute("schedule_task", { afterMinutes: 0, task: "" });
+    assert.equal(cancel.scheduled, false);
+    const cancelled = JSON.parse(await fs.readFile(paths.restRequestFile, "utf8"));
+    assert.equal(cancelled.minutes, 0);
+    assert.equal(cancelled.wakeAt, null);
+
+    await assert.rejects(
+      () => executor.execute("schedule_task", { afterMinutes: 121, task: "x" }),
+      /0 to 120/,
+    );
+    await assert.rejects(
+      () => executor.execute("schedule_task", { afterMinutes: -1, task: "x" }),
+      /0 to 120/,
+    );
+    await assert.rejects(
+      () => executor.execute("schedule_task", { afterMinutes: 2.5, task: "x" }),
+      /0 to 120/,
+    );
+    await assert.rejects(
+      () => executor.execute("schedule_task", { afterMinutes: 5, task: "" }),
+      /task is required/,
+    );
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("tool executor sets DISPLAY on linux when it is missing", async () => {
+  const tmp = await makeTempDir();
+  const { config } = makeConfig(tmp);
+  const paths = makeLoopPaths(tmp, config);
+  try {
+    const executor = createToolExecutor({
+      config,
+      paths,
+      cwd: tmp,
+      env: { PATH: process.env.PATH ?? "" },
+      platform: "linux",
+    });
+    const result = await executor.execute("shell", { command: 'printf "%s" "$DISPLAY"' });
+    assert.equal(result.stdout, ":1");
+    const withDisplay = createToolExecutor({
+      config,
+      paths,
+      cwd: tmp,
+      env: { PATH: process.env.PATH ?? "", DISPLAY: ":7" },
+      platform: "linux",
+    });
+    const kept = await withDisplay.execute("shell", { command: 'printf "%s" "$DISPLAY"' });
+    assert.equal(kept.stdout, ":7");
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

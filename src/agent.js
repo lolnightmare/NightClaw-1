@@ -1,8 +1,11 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createToolExecutor } from "./tools.js";
 import { chatCompletion } from "./model.js";
 import { buildSystemPrompt } from "./mission.js";
 import { readJsonFile, sanitizeId, writeJsonFile } from "./util.js";
+
+const SCREENSHOT_PLACEHOLDER = "[screenshot image omitted]";
 
 /**
  * @param {any} value
@@ -16,6 +19,56 @@ function safeOutput(value) {
 }
 
 /**
+ * @param {any} message
+ * @returns {boolean}
+ */
+function hasImagePart(message) {
+  return (
+    Boolean(message) &&
+    typeof message === "object" &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (part) => part && typeof part === "object" && part.type === "image_url",
+    )
+  );
+}
+
+/**
+ * Replace screenshot image parts with a short text placeholder.
+ * @param {any} message
+ * @param {string} placeholder
+ * @returns {any}
+ */
+function replaceImages(message, placeholder) {
+  if (!hasImagePart(message)) {
+    return message;
+  }
+  return { ...message, content: placeholder };
+}
+
+/**
+ * Remove base64 image data from every message before it is saved.
+ * @param {any[]} messages
+ * @returns {any[]}
+ */
+function sanitizeForStorage(messages) {
+  return messages.map((message) => replaceImages(message, SCREENSHOT_PLACEHOLDER));
+}
+
+/**
+ * Remove screenshot image parts from all messages already in the transcript,
+ * so only the newest screenshot image is sent to the model.
+ * @param {any[]} messages
+ */
+function stripEarlierImages(messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    if (hasImagePart(messages[index])) {
+      messages[index] = replaceImages(messages[index], "[earlier screenshot omitted]");
+    }
+  }
+}
+
+/**
  * Load the saved transcript for a session and refresh its system prompt.
  * @param {string} transcriptFile
  * @param {string} systemPrompt
@@ -23,15 +76,16 @@ function safeOutput(value) {
 async function loadTranscript(transcriptFile, systemPrompt) {
   const saved = await readJsonFile(transcriptFile, null);
   const history = Array.isArray(saved?.messages) ? saved.messages : [];
-  const withoutSystem = history.filter(
-    (message) => message && typeof message === "object" && message.role !== "system",
-  );
+  const withoutSystem = history
+    .filter((message) => message && typeof message === "object" && message.role !== "system")
+    .map((message) => replaceImages(message, SCREENSHOT_PLACEHOLDER));
   return [{ role: "system", content: systemPrompt }, ...withoutSystem];
 }
 
 /**
  * Trim old history from the front while keeping the system prompt and the
- * latest messages.
+ * latest messages. Cuts only at turn boundaries (a user message), so an
+ * assistant tool call is never separated from its tool reply.
  * @param {any[]} messages
  * @param {number} maxMessages
  */
@@ -41,7 +95,18 @@ function trimMessages(messages, maxMessages) {
   }
   const system = messages.filter((message) => message.role === "system");
   const rest = messages.filter((message) => message.role !== "system");
-  return [...system, ...rest.slice(-Math.max(1, maxMessages - system.length))];
+  const limit = Math.max(1, maxMessages - system.length);
+  if (rest.length <= limit) {
+    return [...system, ...rest];
+  }
+  let start = rest.length - limit;
+  while (start < rest.length && rest[start].role !== "user") {
+    start += 1;
+  }
+  if (start >= rest.length) {
+    start = rest.length - 1;
+  }
+  return [...system, ...rest.slice(start)];
 }
 
 /**
@@ -111,7 +176,7 @@ export async function runAgentTurn(options) {
     await writeJsonFile(transcriptFile, {
       sessionId: options.sessionId,
       updatedAt: now(),
-      messages: trimMessages(messages, maxTranscriptMessages),
+      messages: sanitizeForStorage(trimMessages(messages, maxTranscriptMessages)),
     });
   };
 
@@ -169,10 +234,32 @@ export async function runAgentTurn(options) {
           content: safeOutput(result),
           createdAt: now(),
         });
+        if (name === "screen_screenshot" && result && result.ok === true && typeof result.path === "string") {
+          try {
+            const png = await fs.readFile(result.path);
+            stripEarlierImages(messages);
+            messages.push({
+              role: "user",
+              content: [
+                { type: "text", text: `Screenshot from screen_screenshot (${result.path}).` },
+                {
+                  type: "image_url",
+                  image_url: { url: `data:image/png;base64,${png.toString("base64")}` },
+                },
+              ],
+              createdAt: now(),
+            });
+          } catch {
+            // Keep the tool result path even if the image cannot be read.
+          }
+        }
         await save();
       }
     }
-    throw new Error(`agent used more than ${maxSteps} tool steps without a final reply`);
+    const limitMessage = `Reached the tool step limit (${maxSteps}). Stopping this turn.`;
+    messages.push({ role: "assistant", content: limitMessage, createdAt: now() });
+    await save();
+    return { output: limitMessage, exitCode: 0 };
   } catch (error) {
     const abortedByUser = options.signal?.aborted === true;
     const message = timedOut

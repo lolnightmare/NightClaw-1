@@ -15,7 +15,7 @@ node nightclaw.mjs gateway
 ```
 
 The Control UI opens at `http://127.0.0.1:18789/` by default. It starts in dark
-mode and shows the NightClaw logo, loop state, quota hours, wake time, notes
+mode and shows the NightClaw logo, loop state, work hours, wake time, notes
 and loop controls.
 
 ## Config
@@ -40,15 +40,15 @@ Minimal config:
   },
   "gateway": { "host": "127.0.0.1", "port": 18789 },
   "loop": {
-    "dailyHoursMin": 10,
-    "dailyHoursMax": 13,
-    "totalHoursGoal": 184,
-    "workMinutes": 50,
-    "restMinutes": 10,
-    "workspaceDir": "/path/to/workspace"
+    "workspaceDir": "/path/to/workspace",
+    "missionFile": "AGENTS.md"
   }
 }
 ```
+
+Quota is optional and off by default. Set `loop.dailyHoursMin`,
+`loop.dailyHoursMax`, or `loop.totalHoursGoal` to a value above 0 to turn on a
+daily limit or a total goal. A value of 0 means no quota.
 
 Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 `NIGHTCLAW_STATE_DIR`, `NIGHTCLAW_LOOP_STATE_DIR`, `NIGHTCLAW_GATEWAY_PORT`,
@@ -59,14 +59,18 @@ Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 
 `nightclaw loop run|status|reset` runs the agent loop:
 
-- One session per local day (`nightclaw-loop-YYYY-MM-DD`). It resets at
-  midnight and keeps the transcript in the loop state folder.
+- One session per day (`nightclaw-loop-YYYY-MM-DD`). A session continues until
+  it stops with a marker, so it can run past midnight. The daily work counter
+  resets when a new session starts, not at midnight.
 - It reads the `YOUR MISSION` section from `AGENTS.md` (or `--mission-file`).
 - It tracks hours today and total hours. It stops with `QUOTA DONE` at the
-  daily maximum and `TASK COMPLETE` at the total goal.
+  daily maximum. The agent stops with `TASK COMPLETE` at the total goal.
+- The agent decides its own pauses with the `schedule_task` tool. The tool
+  writes `rest-request.json` in the loop state folder. The loop wakes at the
+  saved time.
 - It writes a memory note before a rest or a stop and saves the wake time. By
-  default `loop run` sleeps until the wake time and starts the next day. Pass
-  `--exit-on-stop` to exit at once.
+  default `loop run` sleeps until the wake time. Pass `--exit-on-stop` to exit
+  at once.
 - On a failed or timed-out turn it backs off and retries. It does not restart
   any other process.
 - `loop reset` removes only the state file. Memory files, progress notes and
@@ -75,7 +79,10 @@ Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 ## Agent tools
 
 `screen_screenshot`, `mouse`, `keyboard`, `read_file`, `write_file`, `shell`,
-`memory_note`.
+`memory_note`, `schedule_task`.
+
+`schedule_task` takes `afterMinutes` (integer 0 to 120) and `task` (what the
+agent will do on wake). A value of 0 cancels a scheduled pause.
 
 Desktop input uses system tools:
 

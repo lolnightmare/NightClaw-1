@@ -127,6 +127,8 @@ function formatLoopEvent(event) {
       return `[loop] turn ${event.turn} error (${event.timedOut ? "timeout" : "failed"}): ${event.error}; retry in ${event.retryInMs}ms`;
     case "day-reset":
       return `[loop] day reset ${event.previousDayKey} -> ${event.dayKey} session=${event.sessionId}`;
+    case "session-start":
+      return `[loop] session ${event.sessionId} day=${event.dayKey}`;
     case "rest-start":
       return `[loop] rest until ${new Date(event.wakeAt).toISOString()} (${event.reason})`;
     case "rest-end":
@@ -334,8 +336,8 @@ async function runLoopCommand(args, context) {
         `state=${paths.stateFile}`,
         `day=${state.dayKey} session=${state.sessionId}`,
         `turnsToday=${state.turnsToday} turnsTotal=${state.turnsTotal}`,
-        `hoursToday=${quota.hoursToday.toFixed(2)}h (${quota.dailyHoursMin}-${quota.dailyHoursMax}h quota)`,
-        `hoursTotal=${quota.hoursTotal.toFixed(2)}h (${quota.totalHoursGoal}h goal)`,
+        `hoursToday=${quota.hoursToday.toFixed(2)}h${quota.dailyQuotaSet ? ` (${quota.dailyHoursMin}-${quota.dailyHoursMax}h daily quota)` : ""}`,
+        `hoursTotal=${quota.hoursTotal.toFixed(2)}h${quota.totalQuotaSet ? ` (${quota.totalHoursGoal}h goal)` : ""}`,
         `lastStop=${state.stopReason ?? "none"}`,
         `wakeAt=${state.wakeAt ? new Date(state.wakeAt).toISOString() : "none"}`,
         `restingUntil=${state.restingUntil ? new Date(state.restingUntil).toISOString() : "none"}`,

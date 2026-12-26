@@ -1,4 +1,4 @@
-import { readJsonFile, writeJsonFile } from "./util.js";
+import { numberOr, readJsonFile, writeJsonFile } from "./util.js";
 
 export const LOOP_STATE_VERSION = 1;
 const MAX_HISTORY_ENTRIES = 50;
@@ -23,18 +23,8 @@ export function createFreshState(dayKey, sessionPrefix) {
     restingUntil: null,
     workMsTotal: 0,
     workMsToday: 0,
-    workMsSinceRest: 0,
     history: [],
   };
-}
-
-/**
- * @param {unknown} value
- * @param {number} fallback
- * @returns {number}
- */
-function numberOr(value, fallback) {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
 /**
@@ -80,7 +70,6 @@ export function normalizeLoopState(value) {
     restingUntil: typeof record.restingUntil === "number" ? record.restingUntil : null,
     workMsTotal: Math.max(0, numberOr(record.workMsTotal, 0)),
     workMsToday: Math.max(0, numberOr(record.workMsToday, 0)),
-    workMsSinceRest: Math.max(0, numberOr(record.workMsSinceRest, 0)),
     history,
   };
 }

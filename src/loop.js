@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import {
   appendTextFile,
   fileExists,
@@ -21,10 +22,7 @@ import {
   readLoopState,
   writeLoopState,
 } from "./loop-state.js";
-import { decideRest, resolveRestConfig } from "./rest.js";
-import { dailyQuotaReached, totalGoalReached } from "./quota.js";
-
-export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
+import { dailyMinimumReached, dailyQuotaReached } from "./quota.js";
 
 const DEFAULT_SESSION_PREFIX = "nightclaw-loop";
 const DEFAULT_TURN_TIMEOUT_MS = 900_000;
@@ -43,8 +41,37 @@ function isMarker(reason) {
 }
 
 /**
- * Run the persistent NightClaw agent loop with one steady session per local
- * day.
+ * Turn a rest-request.json record into a rest plan. A non-positive
+ * afterMinutes value, or a wake time that is not in the future, cancels the
+ * rest.
+ * @param {any} request
+ * @param {number} nowMs
+ */
+export function planRestRequest(request, nowMs) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    return null;
+  }
+  const record = /** @type {Record<string, any>} */ (request);
+  const minutes = Number(record.minutes);
+  const at = Number(record.at);
+  let wakeAt =
+    typeof record.wakeAt === "number" && Number.isFinite(record.wakeAt) ? record.wakeAt : null;
+  if (wakeAt === null && Number.isFinite(minutes) && minutes > 0 && Number.isFinite(at)) {
+    wakeAt = at + minutes * 60_000;
+  }
+  if (!Number.isFinite(minutes) || minutes <= 0 || wakeAt === null || wakeAt <= nowMs) {
+    return { cancel: true, wakeAt: null, minutes: 0, reason: String(record.reason ?? "") };
+  }
+  return {
+    cancel: false,
+    wakeAt,
+    minutes,
+    reason: String(record.reason ?? "").trim() || "scheduled task",
+  };
+}
+
+/**
+ * Run the persistent NightClaw agent loop with one steady session per day.
  *
  * @param {{
  *   config?: any,
@@ -81,7 +108,6 @@ export async function runNightclawLoop(options) {
   const maxTurns = Math.max(0, options.maxTurns ?? 0);
   const once = options.once === true;
   const waitForWake = options.waitForWake === true;
-  const restConfig = resolveRestConfig(loopConfig);
   const mission = String(options.mission ?? "").trim();
   if (!mission) {
     throw new Error("nightclaw agent loop requires a non-empty mission prompt");
@@ -91,6 +117,35 @@ export async function runNightclawLoop(options) {
   let state = await readLoopState(paths.stateFile);
   let turnsRun = 0;
   const signal = options.signal;
+
+  /**
+   * Reset the per-session counters and start a new session for the day of
+   * `timestampMs`.
+   * @param {any} current
+   * @param {number} timestampMs
+   */
+  const startSession = async (current, timestampMs) => {
+    const previousDayKey = current.dayKey;
+    const previousSessionId = current.sessionId;
+    const dayKey = localDayKey(timestampMs);
+    current.dayKey = dayKey;
+    current.sessionId = `${sessionPrefix}-${dayKey}`;
+    current.turnsToday = 0;
+    current.workMsToday = 0;
+    current.restingUntil = null;
+    current.stopReason = null;
+    current.wakeAt = null;
+    current.consecutiveErrors = 0;
+    current.lastError = null;
+    await writeLoopState(paths.stateFile, current);
+    emit({
+      type: "session-start",
+      previousDayKey,
+      previousSessionId,
+      dayKey,
+      sessionId: current.sessionId,
+    });
+  };
 
   /**
    * @param {string} reason
@@ -118,9 +173,9 @@ export async function runNightclawLoop(options) {
   };
 
   /**
-   * Record a marker or quota stop. When waitForWake is on and the wake time is
-   * in the future, write the memory note, sleep until the wake, clear the stop
-   * and continue with the next day. Returns null when the loop must continue.
+   * Record a marker stop. When waitForWake is on and the wake time is in the
+   * future, write the memory note, sleep until the wake, then start a new
+   * session and continue. Returns null when the loop must continue.
    * @param {"QUOTA DONE" | "DAY DONE" | "TASK COMPLETE"} reason
    * @param {number} at
    * @param {any} current
@@ -145,10 +200,7 @@ export async function runNightclawLoop(options) {
       if (signal?.aborted) {
         return null;
       }
-      current.stopReason = null;
-      current.wakeAt = null;
-      current.restingUntil = null;
-      await writeLoopState(paths.stateFile, current);
+      await startSession(current, now());
       return null;
     }
     return {
@@ -160,25 +212,83 @@ export async function runNightclawLoop(options) {
     };
   };
 
+  /**
+   * Rest until wakeAt when the time is still in the future.
+   * @param {any} current
+   * @param {number} wakeAt
+   * @param {string} reason
+   * @returns {Promise<boolean>} false when the loop was aborted
+   */
+  const restUntil = async (current, wakeAt, reason) => {
+    const at = now();
+    if (wakeAt <= at) {
+      current.restingUntil = null;
+      await writeLoopState(paths.stateFile, current);
+      return true;
+    }
+    current.restingUntil = wakeAt;
+    await writeLoopState(paths.stateFile, current);
+    await appendTextFile(
+      paths.memoryFile,
+      `${formatRestNote(current, at, wakeAt, config)}\n`,
+    );
+    await appendTextFile(
+      paths.logFile,
+      `${new Date(at).toISOString()} session=${current.sessionId} rest=${new Date(wakeAt).toISOString()} reason=${JSON.stringify(reason)}\n`,
+    );
+    emit({ type: "rest-start", wakeAt, reason });
+    await sleep(Math.max(0, wakeAt - now()), signal);
+    if (signal?.aborted) {
+      return false;
+    }
+    current.restingUntil = null;
+    await writeLoopState(paths.stateFile, current);
+    emit({ type: "rest-end", at: now() });
+    return true;
+  };
+
+  /**
+   * Take the saved schedule from rest-request.json, if any. The file is
+   * removed after it is read.
+   * @returns {Promise<any>}
+   */
+  const takeRestRequest = async () => {
+    if (!paths.restRequestFile) {
+      return null;
+    }
+    const request = await readJsonFile(paths.restRequestFile, null);
+    if (request !== null) {
+      await fs.rm(paths.restRequestFile, { force: true }).catch(() => undefined);
+    }
+    return request;
+  };
+
+  /**
+   * Apply a saved rest request. Returns false when the loop was aborted.
+   * @param {any} current
+   * @param {number} at
+   */
+  const applyRestRequest = async (current, at) => {
+    const request = await takeRestRequest();
+    const plan = planRestRequest(request, at);
+    if (!plan) {
+      return true;
+    }
+    if (plan.cancel || plan.wakeAt === null) {
+      if (typeof current.restingUntil === "number") {
+        current.restingUntil = null;
+        await writeLoopState(paths.stateFile, current);
+      }
+      return true;
+    }
+    return restUntil(current, plan.wakeAt, plan.reason);
+  };
+
   while (true) {
     const nowMs = now();
     const dayKey = localDayKey(nowMs);
     if (!state) {
       state = createFreshState(dayKey, sessionPrefix);
-    } else if (state.dayKey !== dayKey) {
-      const previousDayKey = state.dayKey;
-      state.dayKey = dayKey;
-      state.sessionId = `${sessionPrefix}-${dayKey}`;
-      state.turnsToday = 0;
-      state.workMsToday = 0;
-      state.workMsSinceRest = 0;
-      state.restingUntil = null;
-      state.stopReason = null;
-      state.wakeAt = null;
-      state.consecutiveErrors = 0;
-      state.lastError = null;
-      emit({ type: "day-reset", previousDayKey, dayKey, sessionId: state.sessionId });
-      await writeLoopState(paths.stateFile, state);
     }
     const current = state;
 
@@ -188,7 +298,7 @@ export async function runNightclawLoop(options) {
 
     // Honor a stop marker saved by an earlier process. The mission stays
     // complete until the state file is reset. Quota and day stops wait for
-    // their wake time.
+    // their wake time and then start a new session.
     if (current.stopReason && isMarker(current.stopReason)) {
       if (current.stopReason === "TASK COMPLETE" && current.wakeAt === null) {
         emit({ type: "stop", reason: "TASK COMPLETE", wakeAt: null });
@@ -203,11 +313,14 @@ export async function runNightclawLoop(options) {
       if (typeof current.wakeAt === "number" && current.wakeAt > nowMs) {
         emit({ type: "idle", sleepMs: current.wakeAt - nowMs });
         await sleep(current.wakeAt - nowMs, signal);
+        if (signal?.aborted) {
+          return finish("aborted", now(), current, { skipNote: true });
+        }
+        await startSession(current, now());
         continue;
       }
-      current.stopReason = null;
-      current.wakeAt = null;
-      await writeLoopState(paths.stateFile, current);
+      await startSession(current, now());
+      continue;
     } else if (current.stopReason) {
       current.stopReason = null;
       current.wakeAt = null;
@@ -223,26 +336,21 @@ export async function runNightclawLoop(options) {
         }
       }
       current.restingUntil = null;
-      current.workMsSinceRest = 0;
       await writeLoopState(paths.stateFile, current);
       emit({ type: "rest-end", at: now() });
       continue;
+    }
+
+    // Honor a rest request saved by an earlier process before the next turn.
+    await applyRestRequest(current, now());
+    if (signal?.aborted) {
+      return finish("aborted", now(), current, { skipNote: true });
     }
 
     if (paths.stopFile && (await fileExists(paths.stopFile))) {
       return finish("stop-file", now(), current, { skipNote: true });
     }
 
-    if (totalGoalReached(current.workMsTotal, loopConfig)) {
-      const stopped = await stopOrWait("TASK COMPLETE", now(), current, null);
-      if (stopped) {
-        return stopped;
-      }
-      if (signal?.aborted) {
-        return finish("aborted", now(), current, { skipNote: true });
-      }
-      continue;
-    }
     if (dailyQuotaReached(current.workMsToday, loopConfig)) {
       const stopped = await stopOrWait("QUOTA DONE", now(), current, nextLocalMidnight(now()));
       if (stopped) {
@@ -295,9 +403,6 @@ export async function runNightclawLoop(options) {
     turnsRun += 1;
     const finishedAt = now();
     const elapsedMs = Math.max(0, finishedAt - turnStartedAt);
-    current.workMsToday += elapsedMs;
-    current.workMsTotal += elapsedMs;
-    current.workMsSinceRest += elapsedMs;
 
     const failed =
       result.timedOut === true ||
@@ -332,7 +437,15 @@ export async function runNightclawLoop(options) {
       continue;
     }
 
-    const marker = detectStopMarker(result.output);
+    current.workMsToday += elapsedMs;
+    current.workMsTotal += elapsedMs;
+
+    const markerRaw = detectStopMarker(result.output);
+    // A QUOTA DONE marker counts only after the configured daily minimum.
+    const marker =
+      markerRaw === "QUOTA DONE" && !dailyMinimumReached(current.workMsToday, loopConfig)
+        ? null
+        : markerRaw;
     const summary = oneLine(result.output, MAX_SUMMARY_CHARS);
     current.consecutiveErrors = 0;
     current.lastError = null;
@@ -358,6 +471,17 @@ export async function runNightclawLoop(options) {
       output: summary,
     });
 
+    // Honor a schedule_task request before any stop marker. A scheduled rest
+    // wins even when the turn output also has a stop marker.
+    const restPlan = planRestRequest(await takeRestRequest(), finishedAt);
+    if (restPlan && !restPlan.cancel && restPlan.wakeAt !== null) {
+      const rested = await restUntil(current, restPlan.wakeAt, restPlan.reason);
+      if (!rested) {
+        return finish("aborted", now(), current, { skipNote: true });
+      }
+      continue;
+    }
+
     if (marker) {
       const wakeAt = marker === "TASK COMPLETE" ? null : nextLocalMidnight(finishedAt);
       const stopped = await stopOrWait(marker, finishedAt, current, wakeAt);
@@ -370,16 +494,6 @@ export async function runNightclawLoop(options) {
       continue;
     }
 
-    if (totalGoalReached(current.workMsTotal, loopConfig)) {
-      const stopped = await stopOrWait("TASK COMPLETE", finishedAt, current, null);
-      if (stopped) {
-        return stopped;
-      }
-      if (signal?.aborted) {
-        return finish("aborted", now(), current, { skipNote: true });
-      }
-      continue;
-    }
     if (dailyQuotaReached(current.workMsToday, loopConfig)) {
       const stopped = await stopOrWait("QUOTA DONE", finishedAt, current, nextLocalMidnight(finishedAt));
       if (stopped) {
@@ -393,36 +507,6 @@ export async function runNightclawLoop(options) {
 
     if (once) {
       return finish("once", finishedAt, current, { skipNote: true });
-    }
-
-    const restDecision = decideRest({
-      now: finishedAt,
-      workMsSinceRest: current.workMsSinceRest,
-      workMinutes: restConfig.workMinutes,
-      restMinutes: restConfig.restMinutes,
-    });
-    if (restDecision.shouldRest && restDecision.nextWakeAt !== null) {
-      const wakeAt = restDecision.nextWakeAt;
-      current.restingUntil = wakeAt;
-      await writeLoopState(paths.stateFile, current);
-      await appendTextFile(
-        paths.memoryFile,
-        `${formatRestNote(current, finishedAt, wakeAt, config)}\n`,
-      );
-      await appendTextFile(
-        paths.logFile,
-        `${new Date(finishedAt).toISOString()} session=${current.sessionId} rest=${new Date(wakeAt).toISOString()} reason=${JSON.stringify(restDecision.reason)}\n`,
-      );
-      emit({ type: "rest-start", wakeAt, reason: restDecision.reason });
-      await sleep(Math.max(0, wakeAt - now()), signal);
-      if (signal?.aborted) {
-        return finish("aborted", now(), current, { skipNote: true });
-      }
-      current.restingUntil = null;
-      current.workMsSinceRest = 0;
-      await writeLoopState(paths.stateFile, current);
-      emit({ type: "rest-end", at: now() });
-      continue;
     }
 
     emit({ type: "idle", sleepMs: idleMs });

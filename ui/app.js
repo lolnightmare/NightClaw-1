@@ -1272,12 +1272,11 @@
   const loadGatewayConfig = async () => {
     try {
       const data = await fetchJson("/api/config");
-      const token = data?.token || "";
       const el = byId("c-token");
       if (el) {
-        // keep buttons
+        // The gateway never sends the raw token. Regenerate shows a new one once.
         const buttons = el.querySelectorAll("button");
-        el.textContent = token || "—";
+        el.textContent = "Hidden";
         buttons.forEach((b) => el.append(" ", b));
       }
       const cfg = data?.config?.gateway || {};
@@ -1290,8 +1289,7 @@
     }
   };
   byId("c-token-copy")?.addEventListener("click", async () => {
-    const data = await fetchJson("/api/config").catch(() => null);
-    if (data?.token) { try { await navigator.clipboard.writeText(data.token); } catch {} }
+    showError(new Error("The gateway token is hidden. Use Regenerate to get a new token."));
   });
   byId("c-token-regen")?.addEventListener("click", async () => {
     try {

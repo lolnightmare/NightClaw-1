@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expandHome, formatClock } from "./util.js";
+import { expandHome, formatClock, writeJsonFile } from "./util.js";
 import { localDayKey } from "./mission.js";
 import { captureScreenshot, runKeyboardAction, runMouseAction } from "./desktop.js";
 
@@ -16,7 +16,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "screen_screenshot",
       description:
-        "Capture the screen (or a screen region) to a PNG file and return its path. Use it to see the game or desktop state.",
+        "Capture the screen (or a screen region) to a PNG file and return its path. The PNG is attached to the conversation so you can see the screen.",
       parameters: {
         type: "object",
         properties: {
@@ -146,7 +146,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "memory_note",
       description:
-        "Append a note to NightClaw's memory. Use it for progress, rest and decisions so work can continue after a restart.",
+        "Append a note to NightClaw's memory. Use it for progress, pauses and decisions so work can continue after a restart.",
       parameters: {
         type: "object",
         properties: {
@@ -154,6 +154,28 @@ export const TOOL_DEFINITIONS = [
           kind: { type: "string", enum: ["progress", "rest", "decision", "note"] },
         },
         required: ["note"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "schedule_task",
+      description:
+        "Schedule your own pause. The loop wakes at the saved time and continues with the task you name. Use afterMinutes 0 to cancel a scheduled pause.",
+      parameters: {
+        type: "object",
+        properties: {
+          afterMinutes: {
+            type: "integer",
+            minimum: 0,
+            maximum: 120,
+            description: "Minutes from now until the loop wakes. 0 cancels a scheduled pause.",
+          },
+          task: { type: "string", description: "What you will do on wake." },
+        },
+        required: ["afterMinutes", "task"],
         additionalProperties: false,
       },
     },
@@ -301,7 +323,7 @@ function runShellCommand(options) {
  * Create the NightClaw tool executor.
  * @param {{
  *   config: any,
- *   paths: { stateDir: string, logFile: string, memoryFile: string, memoryDir: string, progressFile: string, sessionsDir: string, screenshotsDir: string },
+ *   paths: { stateDir: string, logFile: string, memoryFile: string, memoryDir: string, progressFile: string, sessionsDir: string, screenshotsDir: string, restRequestFile?: string },
  *   cwd?: string,
  *   env?: NodeJS.ProcessEnv,
  *   homedir?: string,
@@ -314,11 +336,13 @@ function runShellCommand(options) {
 export function createToolExecutor(options) {
   const config = options.config;
   const paths = options.paths;
-  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const baseEnv = options.env ?? process.env;
+  const env =
+    platform === "linux" && !baseEnv.DISPLAY ? { ...baseEnv, DISPLAY: ":1" } : baseEnv;
   const homedir = options.homedir ?? env.HOME ?? "";
   const cwd = path.resolve(options.cwd ?? config?.loop?.workspaceDir ?? process.cwd());
   const now = options.now ?? Date.now;
-  const platform = options.platform ?? process.platform;
   const signal = options.signal;
   const maxOutputChars = Number(config?.tools?.maxOutputChars ?? 20000);
   const shellTimeoutMs = Number(config?.tools?.shellTimeoutMs ?? 120000);
@@ -467,6 +491,36 @@ export function createToolExecutor(options) {
           file: dailyFile,
           progressFile: kind === "progress" ? paths.progressFile : undefined,
           kind,
+        };
+      }
+      case "schedule_task": {
+        const afterRaw = input.afterMinutes;
+        const afterMinutes = Number(afterRaw);
+        if (
+          typeof afterRaw !== "number" ||
+          !Number.isInteger(afterMinutes) ||
+          afterMinutes < 0 ||
+          afterMinutes > 120
+        ) {
+          throw new Error("afterMinutes must be an integer from 0 to 120");
+        }
+        const taskInput = readString(input, "task");
+        const task = (taskInput ?? "").trim();
+        if (afterMinutes > 0 && !task) {
+          throw new Error("task is required when afterMinutes is greater than 0");
+        }
+        const at = now();
+        const wakeAt = afterMinutes > 0 ? at + afterMinutes * 60_000 : null;
+        const requestFile = paths.restRequestFile ?? path.join(paths.stateDir, "rest-request.json");
+        const request = { wakeAt, minutes: afterMinutes, reason: task || "cancel", at };
+        await writeJsonFile(requestFile, request);
+        return {
+          ok: true,
+          scheduled: afterMinutes > 0,
+          wakeAt: wakeAt === null ? null : new Date(wakeAt).toISOString(),
+          minutes: afterMinutes,
+          task: task || "cancel",
+          file: requestFile,
         };
       }
       default:

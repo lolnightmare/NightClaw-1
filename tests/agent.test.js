@@ -128,7 +128,7 @@ test("agent turn calls the model, runs tools, saves transcript and keeps the ses
     assert.equal(model.requests[0].body.model, "test-model");
     assert.equal(model.requests[0].body.temperature, 0.1);
     assert.equal(model.requests[0].body.max_tokens, 512);
-    assert.equal(model.requests[0].body.tools.length, 7);
+    assert.equal(model.requests[0].body.tools.length, 8);
     assert.equal(model.requests[0].body.messages[0].role, "system");
     assert.match(model.requests[0].body.messages[0].content, /You are NightClaw/);
     assert.equal(model.requests[0].body.messages[1].role, "user");
@@ -247,8 +247,9 @@ test("agent reports HTTP errors, tool step limits and timeouts", async () => {
       message: "do work",
       timeoutMs: 5000,
     });
-    assert.match(stepLimit.error ?? "", /more than 1 tool steps/);
-    assert.equal(stepLimit.timedOut, false);
+    assert.equal(stepLimit.exitCode, 0);
+    assert.match(stepLimit.output, /tool step limit \(1\)/);
+    assert.notEqual(stepLimit.timedOut, true);
 
     mode = "unknown";
     const unknownTool = await runAgentTurn({
@@ -258,7 +259,8 @@ test("agent reports HTTP errors, tool step limits and timeouts", async () => {
       message: "do work",
       timeoutMs: 5000,
     });
-    assert.match(unknownTool.error ?? "", /more than 1 tool steps/);
+    assert.equal(unknownTool.exitCode, 0);
+    assert.match(unknownTool.output, /tool step limit \(1\)/);
     const unknownTranscript = JSON.parse(
       await fs.readFile(path.join(paths.sessionsDir, "session-unknown.json"), "utf8"),
     );
@@ -278,6 +280,93 @@ test("agent reports HTTP errors, tool step limits and timeouts", async () => {
     assert.equal(timedOut.output, "");
     const state = await readLoopState(paths.stateFile);
     assert.equal(state, null);
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("screen_screenshot attaches the PNG to the conversation and sends only the newest image", async () => {
+  const tmp = await makeTempDir();
+  const binDir = path.join(tmp, "bin");
+  await fs.mkdir(binDir, { recursive: true });
+  const script = [
+    "#!/bin/sh",
+    'name="${0##*/}"',
+    'for last in "$@"; do :; done',
+    'if [ "$name" = "scrot" ]; then printf "\\211PNG\\r\\n\\032\\nfakepng" > "$last"; fi',
+    "exit 0",
+  ].join("\n");
+  const scrot = path.join(binDir, "scrot");
+  await fs.writeFile(scrot, script, "utf8");
+  await fs.chmod(scrot, 0o755);
+  let shots = 0;
+  const model = await startFakeModel(({ request, res }) => {
+    const toolReplies = request.messages.filter((message) => message.role === "tool");
+    if (toolReplies.length >= 2) {
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "I can see the screen. TASK COMPLETE" } }] });
+      return;
+    }
+    shots += 1;
+    sendJson(res, 200, {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: `call_shot_${shots}`,
+                type: "function",
+                function: { name: "screen_screenshot", arguments: "{}" },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "vision-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 6, turnTimeoutSeconds: 5, temperature: 0.1, maxTokens: 256 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    await fs.mkdir(paths.screenshotsDir, { recursive: true });
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-vision",
+      message: "take a look",
+      env: { PATH: binDir },
+      platform: "linux",
+      now: () => new Date(2026, 11, 25, 10, 0, 0).getTime(),
+    });
+    assert.equal(result.exitCode, 0);
+    assert.match(result.output, /I can see the screen/);
+    assert.equal(model.requests.length, 3);
+
+    const second = model.requests[1].body.messages;
+    const imageUsers = second.filter((message) => message.role === "user" && Array.isArray(message.content));
+    assert.equal(imageUsers.length, 1);
+    const parts = imageUsers[0].content;
+    assert.equal(parts[0].type, "text");
+    assert.equal(parts[1].type, "image_url");
+    assert.match(parts[1].image_url.url, /^data:image\/png;base64,/);
+    assert.equal(second[second.length - 1], imageUsers[0]);
+
+    const third = model.requests[2].body.messages;
+    const imagesThird = third.filter((message) => message.role === "user" && Array.isArray(message.content));
+    assert.equal(imagesThird.length, 1);
+    const payloadText = JSON.stringify(third);
+    assert.equal((payloadText.match(/data:image\/png;base64,/g) ?? []).length, 1);
+
+    const transcriptFile = path.join(paths.sessionsDir, "session-vision.json");
+    const savedText = await fs.readFile(transcriptFile, "utf8");
+    assert.doesNotMatch(savedText, /data:image\/png/);
+    assert.match(savedText, /screenshot image omitted/);
   } finally {
     await model.close();
     await fs.rm(tmp, { recursive: true, force: true });

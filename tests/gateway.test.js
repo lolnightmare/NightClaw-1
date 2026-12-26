@@ -43,7 +43,7 @@ test("Control UI serves dark mode by default with the NightClaw logo and status 
     state.turnsTotal = 9;
     state.workMsToday = 2 * 3_600_000;
     state.workMsTotal = 20 * 3_600_000;
-    state.lastOutput = "Finished the green timer.";
+    state.lastOutput = "Finished the task.";
     state.lastTurnAt = new Date(2026, 11, 25, 10, 0, 0).getTime();
     await writeLoopState(paths.stateFile, state);
     await fs.mkdir(paths.memoryDir, { recursive: true });
@@ -106,9 +106,11 @@ test("Control UI serves dark mode by default with the NightClaw logo and status 
     assert.equal(status.state.turnsTotal, 9);
     assert.equal(status.hoursToday, 2);
     assert.equal(status.hoursTotal, 20);
-    assert.equal(status.quota.dailyHoursMax, 13);
-    assert.equal(status.quota.totalHoursGoal, 184);
-    assert.equal(status.quota.remainingTotalHours, 164);
+    assert.equal(status.quota.dailyHoursMax, 0);
+    assert.equal(status.quota.totalHoursGoal, 0);
+    assert.equal(status.quota.remainingTotalHours, 0);
+    assert.equal(status.quota.dailyQuotaSet, false);
+    assert.equal(status.quota.totalQuotaSet, false);
     assert.equal(status.loopProcess.running, false);
     assert.equal(status.model.model, "qwen");
     assert.equal(status.model.apiKey, undefined);
@@ -294,6 +296,14 @@ test("Control UI chat endpoint returns transcript and queues input", async () =>
             createdAt: new Date(2026, 11, 25, 10, 0, 1).getTime(),
           },
           { role: "tool", name: "shell", tool_call_id: "c1", content: JSON.stringify({ ok: true, stdout: "a.txt" }), createdAt: new Date(2026, 11, 25, 10, 0, 2).getTime() },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "screenshot" },
+              { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+            ],
+            createdAt: new Date(2026, 11, 25, 10, 0, 2.5).getTime(),
+          },
           { role: "assistant", content: "Done. DAY DONE", createdAt: new Date(2026, 11, 25, 10, 0, 3).getTime() },
         ],
       }),
@@ -319,20 +329,23 @@ test("Control UI chat endpoint returns transcript and queues input", async () =>
     assert.equal(chatRes.status, 200);
     const chat = await chatRes.json();
     assert.equal(chat.sessionId, "nightclaw-loop-2026-12-25");
-    assert.equal(chat.messages.length, 4);
+    assert.equal(chat.messages.length, 5);
     assert.equal(chat.messages[0].role, "user");
     assert.equal(chat.messages[1].role, "assistant");
     assert.equal(chat.messages[1].toolCalls[0].name, "shell");
     assert.equal(chat.messages[2].role, "tool");
-    assert.equal(chat.messages[3].role, "assistant");
-    assert.equal(chat.messages[3].text, "Done. DAY DONE");
+    assert.equal(chat.messages[3].role, "user");
+    assert.equal(chat.messages[3].text, "screenshot\n[image]");
+    assert.doesNotMatch(chat.messages[3].text, /object Object|base64/);
+    assert.equal(chat.messages[4].role, "assistant");
+    assert.equal(chat.messages[4].text, "Done. DAY DONE");
 
     const limitRes = await fetch(`${base}/api/chat?limit=2`);
     const limited = await limitRes.json();
     assert.equal(limited.messages.length, 2);
 
     const transcriptAlias = await fetch(`${base}/api/transcript`);
-    assert.equal(transcriptAlias.status, 200);
+    assert.equal(transcriptAlias.status, 404);
 
     const sendRes = await fetch(`${base}/api/chat`, {
       method: "POST",
@@ -354,6 +367,76 @@ test("Control UI chat endpoint returns transcript and queues input", async () =>
       body: JSON.stringify({}),
     });
     assert.equal(emptySend.status, 400);
+  } finally {
+    await started.server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Control UI hides tokens, sets Secure auth cookies, caps bodies and drops alias routes", async () => {
+  const tmp = await makeTempDir();
+  const fake = fakeSpawn();
+  const started = await (async () => {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: "http://127.0.0.1:9999/v1", apiKey: "secret", model: "qwen" },
+      gateway: { host: "127.0.0.1", port: 18789, token: "gw-secret-token", requireAuthForLocal: true },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    const server = await startControlUiServer({
+      config,
+      paths,
+      env: { PATH: "" },
+      port: 0,
+      now: () => new Date(2026, 11, 25, 11, 0, 0).getTime(),
+      spawnLoop: fake.spawnLoop,
+      configPath: path.join(tmp, ".nightclaw", "nightclaw.json"),
+    });
+    return { server };
+  })();
+  try {
+    const base = started.server.url;
+    const unauth = await fetch(`${base}/api/status`);
+    assert.equal(unauth.status, 401);
+    const badLogin = await fetch(`${base}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "wrong" }),
+    });
+    assert.equal(badLogin.status, 401);
+    const login = await fetch(`${base}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "gw-secret-token" }),
+    });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get("set-cookie") ?? "";
+    assert.match(cookie, /nc_token=/);
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /Secure/);
+
+    const auth = { Authorization: "Bearer gw-secret-token" };
+    const configRes = await fetch(`${base}/api/config`, { headers: auth });
+    assert.equal(configRes.status, 200);
+    const configText = await configRes.text();
+    assert.doesNotMatch(configText, /gw-secret-token/);
+    assert.match(configText, /\*\*\*/);
+
+    const big = await fetch(`${base}/api/chat`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "x".repeat(2 * 1024 * 1024) }),
+    });
+    assert.equal(big.status, 413);
+
+    const aliasPost = await fetch(`${base}/api/click`, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify({ x: 1, y: 2 }),
+    });
+    assert.equal(aliasPost.status, 404);
+    const aliasGet = await fetch(`${base}/api/transcript`, { headers: auth });
+    assert.equal(aliasGet.status, 404);
   } finally {
     await started.server.close();
     await fs.rm(tmp, { recursive: true, force: true });

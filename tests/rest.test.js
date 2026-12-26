@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   MS_PER_HOUR,
+  dailyMinimumReached,
   dailyQuotaReached,
   formatHours,
   hoursFromMs,
@@ -9,11 +10,6 @@ import {
   summarizeQuota,
   totalGoalReached,
 } from "../src/quota.js";
-import {
-  calculateNextWakeTime,
-  decideRest,
-  resolveRestConfig,
-} from "../src/rest.js";
 import {
   buildSystemPrompt,
   buildTurnMessage,
@@ -24,58 +20,79 @@ import {
   localDayKey,
   nextLocalMidnight,
 } from "../src/mission.js";
+import { planRestRequest } from "../src/loop.js";
 
-test("quota helpers track daily and total hours", () => {
+test("quota is off by default and opt-in when configured", () => {
+  const unset = normalizeQuota({});
+  assert.deepEqual(unset, { dailyHoursMin: 0, dailyHoursMax: 0, totalHoursGoal: 0 });
+  assert.equal(dailyQuotaReached(500 * MS_PER_HOUR, {}), false);
+  assert.equal(totalGoalReached(1000 * MS_PER_HOUR, {}), false);
+  assert.equal(dailyMinimumReached(0, {}), true);
+  const summary = summarizeQuota({ workMsToday: 5 * MS_PER_HOUR, workMsTotal: 100 * MS_PER_HOUR }, {});
+  assert.equal(summary.hoursToday, 5);
+  assert.equal(summary.hoursTotal, 100);
+  assert.equal(summary.dailyQuotaSet, false);
+  assert.equal(summary.totalQuotaSet, false);
+
   const loop = { dailyHoursMin: 10, dailyHoursMax: 13, totalHoursGoal: 184 };
+  assert.equal(normalizeQuota(loop).totalHoursGoal, 184);
   assert.equal(hoursFromMs(MS_PER_HOUR), 1);
   assert.equal(formatHours(1.5 * MS_PER_HOUR), "1.50h");
   assert.equal(dailyQuotaReached(12 * MS_PER_HOUR, loop), false);
   assert.equal(dailyQuotaReached(13 * MS_PER_HOUR, loop), true);
   assert.equal(totalGoalReached(183 * MS_PER_HOUR, loop), false);
   assert.equal(totalGoalReached(184 * MS_PER_HOUR, loop), true);
-  const summary = summarizeQuota({ workMsToday: 5 * MS_PER_HOUR, workMsTotal: 100 * MS_PER_HOUR }, loop);
-  assert.equal(summary.hoursToday, 5);
-  assert.equal(summary.hoursTotal, 100);
-  assert.equal(summary.remainingTodayHours, 8);
-  assert.equal(summary.remainingTotalHours, 84);
+  assert.equal(dailyMinimumReached(9 * MS_PER_HOUR, loop), false);
+  assert.equal(dailyMinimumReached(10 * MS_PER_HOUR, loop), true);
+  const configured = summarizeQuota(
+    { workMsToday: 5 * MS_PER_HOUR, workMsTotal: 100 * MS_PER_HOUR },
+    loop,
+  );
+  assert.equal(configured.dailyQuotaSet, true);
+  assert.equal(configured.totalQuotaSet, true);
+  assert.equal(configured.remainingTodayHours, 8);
+  assert.equal(configured.remainingTotalHours, 84);
   assert.equal(normalizeQuota({ dailyHoursMin: 12, dailyHoursMax: 8 }).dailyHoursMax, 12);
 });
 
-test("rest decisions use work blocks, rest length and next wake time", () => {
+test("rest plans honor schedule_task requests and cancel on zero or past times", () => {
   const now = 1_000_000;
-  assert.deepEqual(resolveRestConfig({}), { workMinutes: 50, restMinutes: 10 });
-  assert.equal(calculateNextWakeTime(now, 10), now + 10 * 60_000);
-  const notYet = decideRest({ now, workMsSinceRest: 10 * 60_000, workMinutes: 50, restMinutes: 10 });
-  assert.equal(notYet.shouldRest, false);
-  assert.equal(notYet.nextWakeAt, null);
-  const due = decideRest({ now, workMsSinceRest: 50 * 60_000, workMinutes: 50, restMinutes: 10 });
-  assert.equal(due.shouldRest, true);
-  assert.equal(due.reason, "work limit reached (50m)");
-  assert.equal(due.nextWakeAt, now + 10 * 60_000);
-  const urgent = decideRest({ now, workMsSinceRest: 60 * 60_000, urgent: true });
-  assert.equal(urgent.shouldRest, false);
-  const complete = decideRest({ now, workMsSinceRest: 1, progressComplete: true });
-  assert.equal(complete.shouldRest, true);
-  assert.equal(complete.reason, "progress complete");
+  const plan = planRestRequest(
+    { wakeAt: now + 30 * 60_000, minutes: 30, reason: "check build", at: now },
+    now,
+  );
+  assert.deepEqual(plan, {
+    cancel: false,
+    wakeAt: now + 30 * 60_000,
+    minutes: 30,
+    reason: "check build",
+  });
+  const derived = planRestRequest({ minutes: 5, reason: "x", at: now }, now);
+  assert.equal(derived?.wakeAt, now + 5 * 60_000);
+  assert.equal(planRestRequest({ wakeAt: null, minutes: 0, reason: "cancel", at: now }, now)?.cancel, true);
+  assert.equal(planRestRequest({ wakeAt: now - 1, minutes: 5, reason: "late", at: now }, now)?.cancel, true);
+  assert.equal(planRestRequest(null, now), null);
 });
 
-test("mission extraction, stop markers, day boundaries and prompts", () => {
+test("mission extraction, stop markers, day boundaries and generic prompts", () => {
   const text = [
     "# Agent notes",
     "Intro text.",
     "",
     "## YOUR MISSION",
-    "Code 10 to 13 hours a day until 184 hours total.",
-    "Stop at your daily quota.",
+    "Do the task given in the user message.",
+    "",
+    "Fix your own errors.",
     "",
     "## Other section",
     "Ignore this.",
   ].join("\n");
   const mission = extractMission(text);
   assert.match(mission, /YOUR MISSION/);
-  assert.match(mission, /10 to 13 hours/);
+  assert.match(mission, /Do the task given/);
+  assert.match(mission, /Fix your own errors\./);
   assert.doesNotMatch(mission, /Ignore this/);
-  assert.equal(extractMission("  Build the game.  "), "Build the game.");
+  assert.equal(extractMission("  Build the app.  "), "Build the app.");
 
   assert.equal(detectStopMarker("All done. QUOTA DONE"), "QUOTA DONE");
   assert.equal(detectStopMarker("TASK COMPLETE"), "TASK COMPLETE");
@@ -86,14 +103,6 @@ test("mission extraction, stop markers, day boundaries and prompts", () => {
   assert.equal(localDayKey(noon), "2026-12-25");
   assert.equal(localDayKey(nextLocalMidnight(noon)), "2026-12-26");
 
-  const config = {
-    loop: {
-      dailyHoursMin: 10,
-      dailyHoursMax: 13,
-      totalHoursGoal: 184,
-      workspaceDir: "/work/game",
-    },
-  };
   const state = {
     version: 1,
     dayKey: "2026-12-25",
@@ -109,29 +118,66 @@ test("mission extraction, stop markers, day boundaries and prompts", () => {
     restingUntil: null,
     workMsTotal: 2 * MS_PER_HOUR,
     workMsToday: MS_PER_HOUR,
-    workMsSinceRest: 0,
     history: [],
   };
-  const message = buildTurnMessage("YOUR MISSION: ship", state, 3, config);
-  assert.match(message, /YOUR MISSION: ship/);
-  assert.match(message, /Fixed the timer\./);
-  assert.match(message, /Completed turns today: 2/);
+
+  const plainConfig = { loop: { workspaceDir: "/work/app" } };
+  const plainMessage = buildTurnMessage(
+    "YOUR MISSION: ship\n\nKeep this blank line.",
+    state,
+    3,
+    plainConfig,
+  );
+  assert.match(plainMessage, /YOUR MISSION: ship\n\nKeep this blank line\./);
+  assert.match(plainMessage, /Fixed the timer\./);
+  assert.match(plainMessage, /Completed turns today: 2/);
+  assert.doesNotMatch(plainMessage, /Hours today:|Hours total:|Daily quota/);
+  assert.doesNotMatch(
+    plainMessage,
+    /green timer|devlog|game loads|GitHub sync|Cupid|Chess Roulette|184|10 to 13/iu,
+  );
+  const plainSystem = buildSystemPrompt({
+    config: plainConfig,
+    paths: { stateDir: "/state" },
+    cwd: "/work",
+  });
+  assert.match(plainSystem, /You are NightClaw/);
+  assert.match(plainSystem, /\/work\/app/);
+  assert.match(plainSystem, /schedule_task/);
+  assert.match(plainSystem, /QUOTA DONE, DAY DONE, or TASK COMPLETE/);
+  assert.match(plainSystem, /memory_note/);
+  assert.doesNotMatch(plainSystem, /Daily quota|Total goal/);
+  assert.doesNotMatch(
+    plainSystem,
+    /green timer|devlog|game loads|GitHub sync|Cupid|Chess Roulette/iu,
+  );
+
+  const quotaConfig = {
+    loop: { dailyHoursMin: 10, dailyHoursMax: 13, totalHoursGoal: 184, workspaceDir: "/work/app" },
+  };
+  const message = buildTurnMessage("YOUR MISSION: ship", state, 3, quotaConfig);
   assert.match(message, /Hours today: 1\.00h of 13h daily cap/);
   assert.match(message, /Hours total: 2\.00h of 184h goal/);
-  assert.match(message, /green timer/iu);
-  assert.match(message, /devlog only when the game loads with no error/iu);
+  const system = buildSystemPrompt({
+    config: quotaConfig,
+    paths: { stateDir: "/state" },
+    cwd: "/work",
+  });
+  assert.match(system, /Daily quota: 10 to 13 hours/);
+  assert.match(system, /Total goal: 184 hours/);
 
-  const system = buildSystemPrompt({ config, paths: { stateDir: "/state" }, cwd: "/work" });
-  assert.match(system, /You are NightClaw/);
-  assert.match(system, /\/work\/game/);
-  assert.match(system, /QUOTA DONE, DAY DONE, or TASK COMPLETE/);
-  assert.match(system, /memory_note/);
-
-  const stopNote = formatLoopMemoryNote({ ...state, stopReason: "QUOTA DONE", wakeAt: 42 }, "QUOTA DONE", 1000, config);
+  const stopNote = formatLoopMemoryNote(
+    { ...state, stopReason: "QUOTA DONE", wakeAt: 42 },
+    "QUOTA DONE",
+    1000,
+    quotaConfig,
+  );
   assert.match(stopNote, /Reason: QUOTA DONE/);
   assert.match(stopNote, /Hours today: 1\.00h of 13h/);
   assert.match(stopNote, /Scheduled wake: 1970-01-01T00:00:00\.042Z/);
-  const restNote = formatRestNote(state, 1000, 2000, config);
+  const plainNote = formatLoopMemoryNote({ ...state, wakeAt: null }, "DAY DONE", 1000, plainConfig);
+  assert.doesNotMatch(plainNote, /Hours today:|Hours total:/);
+  const restNote = formatRestNote(state, 1000, 2000, quotaConfig);
   assert.match(restNote, /rest memory note/);
   assert.match(restNote, /Scheduled wake: 1970-01-01T00:00:02\.000Z/);
 });

@@ -170,6 +170,42 @@ export function truncate(value, limit) {
 }
 
 /**
+ * Turn message content into plain text. Array content is summarized: text
+ * parts are joined and image parts become a short placeholder.
+ * @param {unknown} content
+ * @returns {string}
+ */
+export function contentToText(content) {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") {
+          return part;
+        }
+        if (part && typeof part === "object") {
+          const record = /** @type {Record<string, any>} */ (part);
+          if (typeof record.text === "string") {
+            return record.text;
+          }
+          if (record.type === "image_url") {
+            return "[image]";
+          }
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (content === null || content === undefined) {
+    return "";
+  }
+  return String(content);
+}
+
+/**
  * @param {string} value
  * @param {number} limit
  * @returns {string}

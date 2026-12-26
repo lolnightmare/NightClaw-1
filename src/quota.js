@@ -20,15 +20,15 @@ export function formatHours(ms) {
  * @param {Record<string, any>} [loop]
  */
 export function normalizeQuota(loop = {}) {
-  const dailyHoursMin = Number(loop.dailyHoursMin ?? 10);
-  const dailyHoursMaxRaw = Number(loop.dailyHoursMax ?? 13);
-  const totalHoursGoal = Number(loop.totalHoursGoal ?? 184);
+  const dailyHoursMin = Number(loop.dailyHoursMin ?? 0);
+  const dailyHoursMaxRaw = Number(loop.dailyHoursMax ?? 0);
+  const totalHoursGoal = Number(loop.totalHoursGoal ?? 0);
   return {
-    dailyHoursMin: Number.isFinite(dailyHoursMin) ? Math.max(0, dailyHoursMin) : 10,
+    dailyHoursMin: Number.isFinite(dailyHoursMin) ? Math.max(0, dailyHoursMin) : 0,
     dailyHoursMax: Number.isFinite(dailyHoursMaxRaw)
       ? Math.max(dailyHoursMin || 0, dailyHoursMaxRaw)
-      : 13,
-    totalHoursGoal: Number.isFinite(totalHoursGoal) ? Math.max(0, totalHoursGoal) : 184,
+      : 0,
+    totalHoursGoal: Number.isFinite(totalHoursGoal) ? Math.max(0, totalHoursGoal) : 0,
   };
 }
 
@@ -39,6 +39,17 @@ export function normalizeQuota(loop = {}) {
 export function dailyQuotaReached(workMsToday, loop) {
   const quota = normalizeQuota(loop);
   return quota.dailyHoursMax > 0 && workMsToday >= quota.dailyHoursMax * MS_PER_HOUR;
+}
+
+/**
+ * True when the configured daily minimum is reached, or when no daily minimum
+ * is configured.
+ * @param {number} workMsToday
+ * @param {Record<string, any>} [loop]
+ */
+export function dailyMinimumReached(workMsToday, loop) {
+  const quota = normalizeQuota(loop);
+  return quota.dailyHoursMin <= 0 || workMsToday >= quota.dailyHoursMin * MS_PER_HOUR;
 }
 
 /**
@@ -66,6 +77,8 @@ export function summarizeQuota(state, loop) {
     hoursTotal: hoursFromMs(workMsTotal),
     remainingTodayHours: hoursFromMs(remainingTodayMs),
     remainingTotalHours: hoursFromMs(remainingTotalMs),
+    dailyQuotaSet: quota.dailyHoursMin > 0 || quota.dailyHoursMax > 0,
+    totalQuotaSet: quota.totalHoursGoal > 0,
     dailyReached: dailyQuotaReached(workMsToday, loop),
     totalReached: totalGoalReached(workMsTotal, loop),
   };

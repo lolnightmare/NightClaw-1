@@ -170,9 +170,9 @@ test("no legacy folder means no migration marker and defaults are used", async (
     assert.equal(loaded.migration.migrated, false);
     assert.equal(loaded.configExists, false);
     assert.equal(loaded.config.model.provider, "openai-compatible");
-    assert.equal(loaded.config.loop.dailyHoursMin, 10);
-    assert.equal(loaded.config.loop.dailyHoursMax, 13);
-    assert.equal(loaded.config.loop.totalHoursGoal, 184);
+    assert.equal(loaded.config.loop.dailyHoursMin, 0);
+    assert.equal(loaded.config.loop.dailyHoursMax, 0);
+    assert.equal(loaded.config.loop.totalHoursGoal, 0);
     assert.equal(loaded.config.loop.workspaceDir, home);
     const loopPaths = createLoopPaths(loaded.paths.loopStateDir, loaded.config);
     assert.equal(loopPaths.memoryFile, path.join(home, ".nightclaw", "nightclaw-loop", "memory-note.md"));

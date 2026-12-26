@@ -102,8 +102,10 @@ test("CLI config path, status and loop reset keep memory files safe", async () =
     assert.equal(payload.state, null);
     assert.equal(payload.stateFile, stateFile);
     assert.equal(payload.memoryFile, memoryFile);
-    assert.equal(payload.quota.dailyHoursMax, 13);
-    assert.equal(payload.quota.totalHoursGoal, 184);
+    assert.equal(payload.quota.dailyHoursMax, 0);
+    assert.equal(payload.quota.totalHoursGoal, 0);
+    assert.equal(payload.quota.dailyQuotaSet, false);
+    assert.equal(payload.quota.totalQuotaSet, false);
 
     const overall = await runCli(["status", "--json"], env, home);
     assert.equal(overall.code, 0);

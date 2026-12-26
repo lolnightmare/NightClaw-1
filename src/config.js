@@ -41,12 +41,13 @@ export const DEFAULT_CONFIG = {
     timeoutMs: 120000,
   },
   loop: {
-    dailyHoursMin: 10,
-    dailyHoursMax: 13,
-    totalHoursGoal: 184,
+    dailyHoursMin: 0,
+    dailyHoursMax: 0,
+    totalHoursGoal: 0,
     idleMs: 2000,
     workMinutes: 50,
     restMinutes: 10,
+    agentDecidesRest: true,
     missionFile: "AGENTS.md",
     workspaceDir: "",
     stopFile: "",
@@ -205,7 +206,7 @@ function applyLegacyConfig(merged, raw) {
     merged.model.model = primary.includes("/") ? primary.slice(primary.indexOf("/") + 1) : primary;
   }
   const rawGateway = isObject(raw.gateway) ? raw.gateway : null;
-  if (rawGateway && typeof rawGateway.bind === "string" && !(isObject(rawGateway) && typeof rawGateway.host === "string")) {
+  if (rawGateway && typeof rawGateway.bind === "string" && typeof rawGateway.host !== "string") {
     const bind = rawGateway.bind.toLowerCase();
     merged.gateway.host = bind === "loopback" || bind === "tailscale" ? "127.0.0.1" : "0.0.0.0";
   }
@@ -268,6 +269,7 @@ export function normalizeConfig(raw, context) {
     idleMs: numberOr(merged.loop.idleMs, DEFAULT_CONFIG.loop.idleMs, 0, 86_400_000),
     workMinutes: numberOr(merged.loop.workMinutes, DEFAULT_CONFIG.loop.workMinutes, 1, 1440),
     restMinutes: numberOr(merged.loop.restMinutes, DEFAULT_CONFIG.loop.restMinutes, 1, 1440),
+    agentDecidesRest: merged.loop.agentDecidesRest !== false,
     missionFile: String(merged.loop.missionFile || DEFAULT_CONFIG.loop.missionFile),
     workspaceDir,
     stopFile: merged.loop.stopFile
@@ -389,6 +391,7 @@ export function createLoopPaths(stateDir, config) {
     sessionsDir: path.join(resolved, "sessions"),
     screenshotsDir: path.join(resolved, "screenshots"),
     chatInputFile: path.join(resolved, "chat-input.json"),
+    restRequestFile: path.join(resolved, "rest-request.json"),
   };
 }
 
@@ -400,6 +403,9 @@ export function redactConfig(config) {
   const copy = structuredClone(config);
   if (copy?.model && typeof copy.model.apiKey === "string" && copy.model.apiKey) {
     copy.model.apiKey = "***";
+  }
+  if (copy?.gateway && typeof copy.gateway.token === "string" && copy.gateway.token) {
+    copy.gateway.token = "***";
   }
   return copy;
 }
