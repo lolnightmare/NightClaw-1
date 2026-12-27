@@ -4,11 +4,29 @@ import path from "node:path";
 import { expandHome, formatClock, writeJsonFile } from "./util.js";
 import { localDayKey } from "./mission.js";
 import { captureScreenshot, normalizeKeyboardParams, runKeyboardAction, runMouseAction } from "./desktop.js";
+import {
+  REPEAT_BREAK_THRESHOLD,
+  appendTypedLine,
+  buildRepeatBreakInstruction,
+  canonicalTypedLine,
+  isDuplicateTypedLine,
+  nextTargetFile,
+  parseCodingOrder,
+  readTextFileIfExists,
+  readTypedLines,
+  readTypingState,
+  resolveCodingOrderFile,
+  resolveTypedLinesFile,
+  resolveTypingStateFile,
+  selectTargetFile,
+  writeTypingState,
+} from "./typeline.js";
 
 const READ_DEFAULT_LIMIT = 2000;
 const READ_MAX_LIMIT = 5000;
 const READ_MAX_BYTES = 400_000;
 const SHELL_OUTPUT_TRUNCATION_MARKER = "\n…[output truncated]\n";
+export const MAX_TYPED_LINE_CHARS = 100;
 
 export const TOOL_DEFINITIONS = [
   {
@@ -75,7 +93,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "keyboard",
       description:
-        "Type code or text with action \"type\" and put the text in text. Empty text is an error. To press one key, use action \"key\" with key. To press a key combination such as ctrl+shift+t, use action \"hotkey\" with keys. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
+        "Type one code or text line with action \"type\" and put the text in text. Empty text is an error. Type opens the current file from CODING_ORDER.md, appends at the end of it and rejects duplicate lines. To press one key, use action \"key\" with key. To press a key combination such as ctrl+shift+t, use action \"hotkey\" with keys. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
       parameters: {
         type: "object",
         properties: {
@@ -83,6 +101,8 @@ export const TOOL_DEFINITIONS = [
           text: { type: "string" },
           key: { type: "string" },
           keys: { type: "array", items: { type: "string" } },
+          file: { type: "string", description: "Optional target file from CODING_ORDER.md to open before typing." },
+          nextFile: { type: "boolean", description: "Switch to the next file in CODING_ORDER.md before typing." },
         },
         required: ["action"],
         additionalProperties: false,
@@ -346,6 +366,15 @@ export function createToolExecutor(options) {
   const signal = options.signal;
   const maxOutputChars = Number(config?.tools?.maxOutputChars ?? 20000);
   const shellTimeoutMs = Number(config?.tools?.shellTimeoutMs ?? 120000);
+  const useImages = env.NIGHTCLAW_IMAGES !== "0";
+  const onlyKeyboard = env.NIGHTCLAW_ONLY_KEYBOARD === "1";
+  let definitions = TOOL_DEFINITIONS;
+  if (onlyKeyboard) {
+    definitions = definitions.filter((definition) => definition?.function?.name === "keyboard");
+  }
+  if (!useImages) {
+    definitions = definitions.filter((definition) => definition?.function?.name !== "screen_screenshot");
+  }
 
   /**
    * @param {string} name
@@ -356,6 +385,9 @@ export function createToolExecutor(options) {
     const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
     switch (name) {
       case "screen_screenshot": {
+        if (!useImages) {
+          return { ok: false, error: "screen_screenshot is disabled (set NIGHTCLAW_IMAGES=1)" };
+        }
         const requested = readString(input, "path");
         const outputPath = requested
           ? resolveWorkspacePath(requested, cwd, homedir)
@@ -393,8 +425,111 @@ export function createToolExecutor(options) {
         return { ok: true, ...result };
       }
       case "keyboard": {
+        const params = normalizeKeyboardParams(input);
+        if (params.action === "type") {
+          if (typeof params.text !== "string" || params.text.length === 0) {
+            throw new Error("text must not be empty");
+          }
+          if (params.text.includes("\n")) {
+            throw new Error("typed text must be a single line without newline characters");
+          }
+          if (params.text.length > MAX_TYPED_LINE_CHARS) {
+            throw new Error(`typed line exceeds ${MAX_TYPED_LINE_CHARS} characters`);
+          }
+          const line = String(params.text);
+          const typedLinesFile = resolveTypedLinesFile(config);
+          const typingStateFile = resolveTypingStateFile(config, paths);
+          const codingOrderFile = resolveCodingOrderFile(config, cwd);
+          const typingState = await readTypingState(typingStateFile);
+          const order = parseCodingOrder((await readTextFileIfExists(codingOrderFile)) ?? "");
+          const requested = typeof input.file === "string" ? input.file : undefined;
+          let targetFile = selectTargetFile(order, typingState.currentFile, requested);
+          if (input.nextFile === true) {
+            targetFile = nextTargetFile(order, typingState.currentFile);
+          }
+          if (targetFile) {
+            typingState.currentFile = targetFile;
+          }
+          const typedLines = await readTypedLines(typedLinesFile);
+          const key = canonicalTypedLine(line);
+          if (isDuplicateTypedLine(line, typedLines)) {
+            const sameRejected = typingState.repeatContent === key;
+            typingState.repeatContent = key;
+            typingState.repeatCount = sameRejected ? typingState.repeatCount + 1 : 1;
+            typingState.lastRejectedLine = line;
+            await writeTypingState(typingStateFile, typingState);
+            const repeatWarning =
+              typingState.repeatCount >= REPEAT_BREAK_THRESHOLD
+                ? buildRepeatBreakInstruction(targetFile)
+                : undefined;
+            const error =
+              `Typed line rejected as duplicate: ${JSON.stringify(line)}. That exact line was already typed. ` +
+              `Do not type it again.${repeatWarning ? ` ${repeatWarning}` : ""}`;
+            return {
+              ok: false,
+              rejected: true,
+              duplicate: true,
+              typed: false,
+              line,
+              file: targetFile ?? null,
+              repeatCount: typingState.repeatCount,
+              repeatWarning,
+              error,
+            };
+          }
+          if (targetFile && typingState.openedFile !== targetFile) {
+            await runKeyboardAction({
+              params: { action: "hotkey", keys: ["ctrl", "p"] },
+              env,
+              platform,
+              executable: options.executable,
+            });
+            await runKeyboardAction({
+              params: { action: "type", text: targetFile },
+              env,
+              platform,
+              executable: options.executable,
+            });
+            await runKeyboardAction({
+              params: { action: "key", key: "Return" },
+              env,
+              platform,
+              executable: options.executable,
+            });
+            typingState.openedFile = targetFile;
+          }
+          if (targetFile) {
+            await runKeyboardAction({
+              params: { action: "hotkey", keys: ["ctrl", "End"] },
+              env,
+              platform,
+              executable: options.executable,
+            });
+          }
+          const result = await runKeyboardAction({
+            params,
+            env,
+            platform,
+            executable: options.executable,
+          });
+          await appendTypedLine(typedLinesFile, line);
+          typingState.currentFile = targetFile ?? typingState.currentFile;
+          typingState.repeatContent = null;
+          typingState.repeatCount = 0;
+          typingState.lastTypedLine = line;
+          typingState.lastRejectedLine = null;
+          await writeTypingState(typingStateFile, typingState);
+          return {
+            ok: true,
+            ...result,
+            typed: true,
+            line,
+            file: targetFile ?? null,
+            appendedAtEnd: Boolean(targetFile),
+          };
+        }
         const result = await runKeyboardAction({
-          params: normalizeKeyboardParams(input),
+          params,
           env,
           platform,
           executable: options.executable,
@@ -528,5 +663,5 @@ export function createToolExecutor(options) {
     }
   }
 
-  return { definitions: TOOL_DEFINITIONS, execute };
+  return { definitions, execute };
 }
