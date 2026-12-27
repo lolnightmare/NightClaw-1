@@ -3,6 +3,7 @@ import path from "node:path";
 import { createToolExecutor } from "./tools.js";
 import { chatCompletion } from "./model.js";
 import { buildSystemPrompt } from "./mission.js";
+import { parseMessageTextToolCall } from "./texttoolcall.js";
 import { readJsonFile, sanitizeId, writeJsonFile } from "./util.js";
 
 const SCREENSHOT_PLACEHOLDER = "[screenshot image omitted]";
@@ -301,6 +302,8 @@ export function trimMessages(messages, maxMessages, maxTokens = Infinity) {
 export async function runAgentTurn(options) {
   const config = options.config;
   const paths = options.paths;
+  let typedLinesThisTurn = 0;
+  let keyboardTypeAttempts = 0;
   const now = options.now ?? Date.now;
   const timeoutMs = Math.max(
     1000,
@@ -369,17 +372,38 @@ export async function runAgentTurn(options) {
       const assistant = await chatCompletion({
         config,
         messages: trimMessages(messages, maxTranscriptMessages, maxPromptTokens),
-        tools: tools.definitions,
+        tools: options.env?.NIGHTCLAW_TEXT_TOOLS === "1" ? [] : tools.definitions,
         signal: controller.signal,
         fetchImpl: options.fetchImpl,
         timeoutMs,
       });
-      const toolCalls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
+      let toolCalls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
+      if (toolCalls.length === 0) {
+        // Some models send tool calls as plain text. Parse them and turn
+        // them into real tool calls.
+        const toolNames = tools.definitions
+          .map((definition) => definition?.function?.name)
+          .filter((name) => typeof name === "string");
+        const parsed = parseMessageTextToolCall(String(assistant.content ?? ""), toolNames);
+        if (parsed) {
+          toolCalls = [{
+            id: `text_call_${step}`,
+            type: "function",
+            function: { name: parsed.name, arguments: JSON.stringify(parsed.args) },
+          }];
+          assistant.content = "";
+        }
+      }
       if (toolCalls.length === 0) {
         const content = String(assistant.content ?? "");
         messages.push({ role: "assistant", content, createdAt: now() });
         await save();
-        return { output: content, exitCode: 0 };
+        return {
+          output: content,
+          exitCode: 0,
+          typedLines: typedLinesThisTurn,
+          typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
+        };
       }
       messages.push({ ...assistant, createdAt: now() });
       await save();
@@ -408,6 +432,12 @@ export async function runAgentTurn(options) {
             result = { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
         }
+        if (name === "keyboard" && (args.action === "type" || result?.typed === true || result?.duplicate === true)) {
+          keyboardTypeAttempts += 1;
+        }
+        if (name === "keyboard" && result && result.ok === true && result.typed === true) {
+          typedLinesThisTurn += 1;
+        }
         messages.push({
           role: "tool",
           tool_call_id: call.id,
@@ -415,6 +445,17 @@ export async function runAgentTurn(options) {
           content: capToolResult(safeOutput(result)),
           createdAt: now(),
         });
+        if (name === "keyboard" && result && typeof result.repeatCount === "number" && result.repeatCount >= 3) {
+          const breakPrompt =
+            typeof result.repeatWarning === "string" && result.repeatWarning
+              ? result.repeatWarning
+              : `The exact line ${JSON.stringify(result.line ?? "")} was rejected ${result.repeatCount} times in a row because it was already typed. Stop repeating it. The next step must type a different, specific next chunk of ${result.file ? `the current file ${result.file}` : "the current file"}. Do not reuse any line that was already typed.`;
+          const nextStepMessage = `Next step: ${breakPrompt}`;
+          const previous = messages[messages.length - 1];
+          if (!previous || previous.content !== nextStepMessage) {
+            messages.push({ role: "user", content: nextStepMessage, createdAt: now() });
+          }
+        }
         if (name === "screen_screenshot" && result && result.ok === true && typeof result.path === "string") {
           try {
             const png = await fs.readFile(result.path);
@@ -440,7 +481,12 @@ export async function runAgentTurn(options) {
     const limitMessage = `Reached the tool step limit (${maxSteps}). Stopping this turn.`;
     messages.push({ role: "assistant", content: limitMessage, createdAt: now() });
     await save();
-    return { output: limitMessage, exitCode: 0 };
+    return {
+      output: limitMessage,
+      exitCode: 0,
+      typedLines: typedLinesThisTurn,
+      typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
+    };
   } catch (error) {
     const abortedByUser = options.signal?.aborted === true;
     const message = timedOut
@@ -453,6 +499,8 @@ export async function runAgentTurn(options) {
       exitCode: null,
       timedOut,
       error: abortedByUser && !timedOut ? "turn aborted" : message,
+      typedLines: typedLinesThisTurn,
+      typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
     };
   } finally {
     clearTimeout(timer);
