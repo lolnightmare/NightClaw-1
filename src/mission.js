@@ -1,1 +1,1 @@
-// probe
+export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
