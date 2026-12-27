@@ -1,31 +1,40 @@
-import { formatHours, normalizeQuota } from "./quota.js";
-import { truncate } from "./util.js";
-import {
-  REPEAT_BREAK_THRESHOLD,
-  buildRepeatBreakInstruction,
-  normalizeTypingState,
-  parseCodingOrder,
-  readTextFileIfExistsSync,
-  resolveCodingOrderFile,
-  resolveNextLinesFile,
-  resolveTypedLinesFile,
-  resolveTypingStateFile,
-} from "./typeline.js";
-
-export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
-const MAX_TYPED_LINES_INJECT = 25;
+/**
+ * @param {number} timestampMs
+ * @returns {string}
+ */
+export function localDayKey(timestampMs) {
+  const date = new Date(timestampMs);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 /**
- * Read the last count lines of a text file. Returns null when missing.
- * @param {string} filePath
- * @param {number} count
- * @returns {string[] | null}
+ * @param {number} timestampMs
+ * @returns {number}
  */
-function readLastLines(filePath, count) {
-  const text = readTextFileIfExistsSync(filePath);
-  if (text === null) {
-    return null;
+export function nextLocalMidnight(timestampMs) {
+  const date = new Date(timestampMs);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0).getTime();
+}
+
+/**
+ * @param {string} text
+ * @returns {"QUOTA DONE" | "DAY DONE" | "TASK COMPLETE" | null}
+ */
+export function detectStopMarker(text) {
+  const upper = String(text ?? "").toUpperCase();
+  /** @type {{ marker: "QUOTA DONE" | "DAY DONE" | "TASK COMPLETE", index: number } | null} */
+  let best = null;
+  for (const marker of STOP_MARKERS) {
+    const index = upper.lastIndexOf(marker);
+    if (index < 0) {
+      continue;
+    }
+    if (!best || index > best.index) {
+      best = { marker: /** @type {"QUOTA DONE" | "DAY DONE" | "TASK COMPLETE"} */ (marker), index };
+    }
   }
-  const lines = text.split(/\r?\n/u).filter((line) => line.trim() !== "");
-  return lines.slice(Math.max(0, lines.length - count));
+  return best?.marker ?? null;
 }
