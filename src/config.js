@@ -50,6 +50,10 @@ export const DEFAULT_CONFIG = {
     restMinutes: 10,
     agentDecidesRest: true,
     missionFile: "AGENTS.md",
+    typedLinesFile: "",
+    nextLinesFile: "",
+    codingOrderFile: "",
+    typingStateFile: "",
     workspaceDir: "",
     stopFile: "",
     waitForWake: true,
@@ -289,6 +293,18 @@ export function normalizeConfig(raw, context) {
     restMinutes: numberOr(merged.loop.restMinutes, DEFAULT_CONFIG.loop.restMinutes, 1, 1440),
     agentDecidesRest: merged.loop.agentDecidesRest !== false,
     missionFile: String(merged.loop.missionFile || DEFAULT_CONFIG.loop.missionFile),
+    typedLinesFile: merged.loop.typedLinesFile
+      ? path.resolve(workspaceDir, expandHome(String(merged.loop.typedLinesFile), homedir))
+      : "",
+    nextLinesFile: merged.loop.nextLinesFile
+      ? path.resolve(workspaceDir, expandHome(String(merged.loop.nextLinesFile), homedir))
+      : "",
+    codingOrderFile: merged.loop.codingOrderFile
+      ? path.resolve(workspaceDir, expandHome(String(merged.loop.codingOrderFile), homedir))
+      : "",
+    typingStateFile: merged.loop.typingStateFile
+      ? path.resolve(workspaceDir, expandHome(String(merged.loop.typingStateFile), homedir))
+      : "",
     workspaceDir,
     stopFile: merged.loop.stopFile
       ? path.resolve(workspaceDir, expandHome(String(merged.loop.stopFile), homedir))
