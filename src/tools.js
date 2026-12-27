@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expandHome, formatClock, writeJsonFile } from "./util.js";
 import { localDayKey } from "./mission.js";
-import { captureScreenshot, runKeyboardAction, runMouseAction } from "./desktop.js";
+import { captureScreenshot, normalizeKeyboardParams, runKeyboardAction, runMouseAction } from "./desktop.js";
 
 const READ_DEFAULT_LIMIT = 2000;
 const READ_MAX_LIMIT = 5000;
@@ -75,7 +75,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "keyboard",
       description:
-        "Type text, press one key, or press a key combination such as ctrl+shift+t. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
+        "Type code or text with action \"type\" and put the text in text. Empty text is an error. To press one key, use action \"key\" with key. To press a key combination such as ctrl+shift+t, use action \"hotkey\" with keys. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
       parameters: {
         type: "object",
         properties: {
@@ -394,7 +394,7 @@ export function createToolExecutor(options) {
       }
       case "keyboard": {
         const result = await runKeyboardAction({
-          params: input,
+          params: normalizeKeyboardParams(input),
           env,
           platform,
           executable: options.executable,

@@ -401,29 +401,56 @@ function buildWindowsMouseScript(parsed) {
 }
 
 /**
+ * When action is "type" with empty text but key is set, use the key press.
+ * @param {Record<string, unknown>} params
+ * @returns {Record<string, unknown>}
+ */
+export function normalizeKeyboardParams(params) {
+  const action = String(params.action ?? "type").trim();
+  const text = params.text;
+  if (action === "type" && (typeof text !== "string" || text.length === 0)) {
+    const key = typeof params.key === "string" ? params.key.trim() : "";
+    if (key) {
+      if (key.includes("+")) {
+        const keys = key
+          .split("+")
+          .map((value) => value.trim())
+          .filter((value) => value.length > 0);
+        if (keys.length > 0) {
+          return { ...params, action: "hotkey", keys };
+        }
+      }
+      return { ...params, action: "key", key };
+    }
+  }
+  return params;
+}
+
+/**
  * @param {Record<string, unknown>} params
  * @returns {{ action: "type", text: string } | { action: "key", key: string } | { action: "hotkey", keys: string[] }}
  */
 function validateKeyboardParams(params) {
-  const action = String(params.action ?? "type").trim();
+  const normalized = normalizeKeyboardParams(params);
+  const action = String(normalized.action ?? "type").trim();
   if (!["type", "key", "hotkey"].includes(action)) {
     throw new Error("keyboard action must be type, key or hotkey");
   }
   if (action === "type") {
-    const text = params.text;
+    const text = normalized.text;
     if (typeof text !== "string" || text.length === 0) {
       throw new Error("keyboard type requires non-empty text");
     }
     return { action: "type", text };
   }
   if (action === "key") {
-    const key = params.key;
+    const key = normalized.key;
     if (typeof key !== "string" || !key.trim()) {
       throw new Error("keyboard key requires a key name");
     }
     return { action: "key", key: key.trim() };
   }
-  const rawKeys = params.keys ?? params.key;
+  const rawKeys = normalized.keys ?? normalized.key;
   /** @type {string[]} */
   let keys = [];
   if (Array.isArray(rawKeys)) {
