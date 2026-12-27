@@ -36,3 +36,13 @@ continues the same session thread.
 - The CLI entry is `nightclaw.mjs`. The package name is `nightclaw`.
 - Runtime data lives in `~/.nightclaw`. The config file is
   `~/.nightclaw/nightclaw.json`.
+
+## UI rules
+- Read the astryx, frontend-design and impeccable skills before UI work.
+- Use Astryx for real. Start from an Astryx template and keep its frame.
+- Use Astryx AppShell and real Astryx components or tokens. Do not add
+  hand-written CSS that claims to be Astryx tokens.
+- If Astryx components need React, add React and a small build step (Vite or
+  esbuild) to package.json, serve the built files from ui/, and keep
+  `npm run build` in the repo. Keep nightclaw.mjs working.
+- The Control UI lives in ui/index.html and ui/app.js.

@@ -72,12 +72,16 @@ export function normalizeAssistantMessage(message) {
   const content = normalizeContent(message.content);
   const reasoning = normalizeContent(message.reasoning_content);
   /** @type {any} */
+  // Keep extra fields (extra_content and similar) from the model message.
   const normalized = {
+    ...message,
     role: "assistant",
     content: content.trim() ? content : reasoning.trim() ? reasoning : content,
   };
   if (toolCalls.length > 0) {
     normalized.tool_calls = toolCalls;
+  } else {
+    delete normalized.tool_calls;
   }
   return normalized;
 }
