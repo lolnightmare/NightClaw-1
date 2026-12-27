@@ -255,6 +255,16 @@ export function normalizeConfig(raw, context) {
   const workspaceInput = String(merged.loop.workspaceDir || cwd).trim() || cwd;
   const workspaceDir = path.resolve(expandHome(workspaceInput, homedir));
 
+  let chatTemplateKwargs;
+  if (isObject(merged.model.chatTemplateKwargs)) {
+    chatTemplateKwargs = {};
+    for (const [key, value] of Object.entries(merged.model.chatTemplateKwargs)) {
+      if (typeof value === "string" || typeof value === "boolean") {
+        chatTemplateKwargs[key] = value;
+      }
+    }
+  }
+
   const model = {
     provider: String(merged.model.provider || "").trim() || "openai-compatible",
     baseUrl: String(merged.model.baseUrl || "").trim() || String(DEFAULT_CONFIG.model.baseUrl),
@@ -267,6 +277,7 @@ export function normalizeConfig(raw, context) {
       0,
       10_000_000,
     ),
+    ...(chatTemplateKwargs ? { chatTemplateKwargs } : {}),
   };
 
   const loop = {

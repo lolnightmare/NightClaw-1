@@ -69,10 +69,12 @@ export function normalizeAssistantMessage(message) {
       };
     })
     .filter((call) => call.function.name);
+  const content = normalizeContent(message.content);
+  const reasoning = normalizeContent(message.reasoning_content);
   /** @type {any} */
   const normalized = {
     role: "assistant",
-    content: normalizeContent(message.content),
+    content: content.trim() ? content : reasoning.trim() ? reasoning : content,
   };
   if (toolCalls.length > 0) {
     normalized.tool_calls = toolCalls;
@@ -118,6 +120,15 @@ export async function chatCompletion(options) {
     temperature: config.agent?.temperature ?? 0.2,
     max_tokens: config.agent?.maxTokens ?? 2048,
   };
+  const chatTemplateKwargs = config.model.chatTemplateKwargs;
+  if (
+    chatTemplateKwargs &&
+    typeof chatTemplateKwargs === "object" &&
+    !Array.isArray(chatTemplateKwargs) &&
+    Object.keys(chatTemplateKwargs).length > 0
+  ) {
+    body.chat_template_kwargs = chatTemplateKwargs;
+  }
   if (options.tools && options.tools.length > 0) {
     body.tools = options.tools;
     body.tool_choice = "auto";
