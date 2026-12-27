@@ -78,7 +78,7 @@ export function planRestRequest(request, nowMs) {
  *   paths?: ReturnType<typeof createLoopPaths>,
  *   stateDir?: string,
  *   mission: string,
- *   runTurn: (request: { sessionId: string, message: string, timeoutMs: number, turn: number }) => Promise<{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string }>,
+ *   runTurn: (request: { sessionId: string, message: string, timeoutMs: number, turn: number }) => Promise<{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }>,
  *   now?: () => number,
  *   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
  *   onEvent?: (event: any) => void,
@@ -136,6 +136,7 @@ export async function runNightclawLoop(options) {
     current.stopReason = null;
     current.wakeAt = null;
     current.consecutiveErrors = 0;
+    current.zeroLineFailures = 0;
     current.lastError = null;
     await writeLoopState(paths.stateFile, current);
     emit({
@@ -369,7 +370,7 @@ export async function runNightclawLoop(options) {
     }
 
     const turnNumber = current.turnsToday + 1;
-    let message = buildTurnMessage(mission, current, turnNumber, config);
+    let message = buildTurnMessage(mission, current, turnNumber, config, paths);
     try {
       const pending = await readJsonFile(paths.chatInputFile, []);
       const inputs = Array.isArray(pending)
@@ -388,7 +389,7 @@ export async function runNightclawLoop(options) {
     }
     emit({ type: "turn-start", dayKey: current.dayKey, sessionId: current.sessionId, turn: turnNumber });
     const turnStartedAt = now();
-    /** @type {{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string }} */
+    /** @type {{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }} */
     let result;
     try {
       result = await options.runTurn({
@@ -408,17 +409,23 @@ export async function runNightclawLoop(options) {
       result.timedOut === true ||
       Boolean(result.error) ||
       (typeof result.exitCode === "number" && result.exitCode !== 0);
+    const typedZeroLines = !failed && result.typedLines === 0 && result.typingMode !== false;
 
-    if (failed) {
+    if (failed || typedZeroLines) {
       current.consecutiveErrors += 1;
-      current.lastError = result.timedOut
-        ? `turn timed out after ${turnTimeoutMs}ms`
-        : result.error ?? `agent turn exited with code ${result.exitCode}`;
+      if (typedZeroLines) {
+        current.zeroLineFailures = Number(current.zeroLineFailures ?? 0) + 1;
+        current.lastError = "turn typed zero lines";
+      } else {
+        current.lastError = result.timedOut
+          ? `turn timed out after ${turnTimeoutMs}ms`
+          : result.error ?? `agent turn exited with code ${result.exitCode}`;
+      }
       current.lastTurnAt = finishedAt;
       await writeLoopState(paths.stateFile, current);
       await appendTextFile(
         paths.logFile,
-        `${new Date(finishedAt).toISOString()} session=${current.sessionId} turn=${turnNumber} day=${current.dayKey} error=${JSON.stringify(current.lastError)}\n`,
+        `${new Date(finishedAt).toISOString()} session=${current.sessionId} turn=${turnNumber} day=${current.dayKey} error=${JSON.stringify(current.lastError)}${typedZeroLines ? " zeroLines=true" : ""}\n`,
       );
       const retryInMs = Math.min(
         Math.max(idleMs, 1_000) * 2 ** Math.min(current.consecutiveErrors - 1, 6),
@@ -431,6 +438,7 @@ export async function runNightclawLoop(options) {
         turn: turnNumber,
         error: current.lastError,
         timedOut: result.timedOut === true,
+        zeroLines: typedZeroLines,
         retryInMs,
       });
       await sleep(retryInMs, signal);
@@ -448,6 +456,7 @@ export async function runNightclawLoop(options) {
         : markerRaw;
     const summary = oneLine(result.output, MAX_SUMMARY_CHARS);
     current.consecutiveErrors = 0;
+    current.zeroLineFailures = 0;
     current.lastError = null;
     current.lastTurnAt = finishedAt;
     current.lastOutput = truncate(result.output, MAX_LAST_OUTPUT_CHARS);
