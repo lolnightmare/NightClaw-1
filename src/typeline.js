@@ -350,6 +350,12 @@ export function validateTypedLineContent(line) {
   if (TOOL_NAME_RE.test(text)) {
     return { ok: false, error: `Typed line rejected: ${shown}. Do not type a tool name.` };
   }
+  if (text.includes("?")) {
+    return { ok: false, error: `Typed line rejected: ${shown}. Questions are not allowed.` };
+  }
+  if (/^[A-Z][a-z]+\s+[a-z]+\s/u.test(text.trim())) {
+    return { ok: false, error: `Typed line rejected: ${shown}. Do not type an English sentence.` };
+  }
   if (!hasLuaStructure(text)) {
     return {
       ok: false,

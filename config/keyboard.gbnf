@@ -1,0 +1,4 @@
+root ::= "{" ws "\"action\"" ws ":" ws "\"keyboard\"" ws "," ws "\"text\"" ws ":" ws line ws "}"
+ws ::= [ \t]*
+line ::= "\"" char+ "\""
+char ::= [^"\\\n\r] | "\\" ["\\/bfnrt]

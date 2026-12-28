@@ -193,6 +193,25 @@ function parseJsonToolCall(candidate, names) {
 }
 
 /**
+ * Drop a parsed keyboard call when its text fails the typed-line guard.
+ * @param {{ name: string, args: Record<string, unknown> } | null} call
+ * @returns {{ name: string, args: Record<string, unknown> } | null}
+ */
+function guardParsedCall(call) {
+  if (!call) {
+    return null;
+  }
+  if (
+    call.name === "keyboard" &&
+    typeof call.args?.text === "string" &&
+    !validateTypedLineContent(call.args.text).ok
+  ) {
+    return null;
+  }
+  return call;
+}
+
+/**
  * Parse a model message that sends tool calls as text.
  * The candidate must be the whole trimmed text.
  * Accepts name(args) calls, fenced or bare JSON objects, a keyboard object
@@ -213,11 +232,11 @@ export function parseMessageTextToolCall(text, knownToolNames) {
   if (!candidate) {
     return null;
   }
-  const call = parseTextToolCall(candidate, names);
+  const call = guardParsedCall(parseTextToolCall(candidate, names));
   if (call) {
     return call;
   }
-  const jsonCall = parseJsonToolCall(candidate, names);
+  const jsonCall = guardParsedCall(parseJsonToolCall(candidate, names));
   if (jsonCall) {
     return jsonCall;
   }
