@@ -31,7 +31,7 @@ export const DEFAULT_CONFIG = {
     maxTranscriptMessages: 160,
     turnTimeoutSeconds: 900,
     temperature: 0.2,
-    maxTokens: 2048,
+    maxTokens: 130,
     focus: "",
   },
   model: {
@@ -42,6 +42,8 @@ export const DEFAULT_CONFIG = {
     timeoutMs: 120000,
     contextWindowTokens: 32000,
     grammar: "",
+    stopSequences: [],
+    chatTemplateKwargs: { enable_thinking: false },
   },
   loop: {
     dailyHoursMin: 0,
@@ -115,7 +117,6 @@ export function resolvePaths(env = process.env, homedir = os.homedir(), cwd = pr
 /**
  * Copy legacy settings, memory files and loop state into the NightClaw folder.
  * Existing target files are never overwritten.
- * @param {ReturnType<typeof resolvePaths>} paths
  */
 export async function migrateLegacyData(paths) {
   const markerPath = path.join(paths.home, MIGRATION_MARKER_NAME);
@@ -150,11 +151,7 @@ export async function migrateLegacyData(paths) {
     });
     return { migrated: true, from: paths.legacyHome };
   } catch (error) {
-    return {
-      migrated: false,
-      from: paths.legacyHome,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { migrated: false, from: paths.legacyHome, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -164,7 +161,7 @@ export async function migrateLegacyData(paths) {
  * @returns {string | undefined}
  */
 function providerModelId(provider, key) {
-  if (isObject(provider) && Array.isArray(provider.models) && provider.models.length > 0) {
+  if (isObject(provider) && Array.isArray(provider.models)) {
     const first = provider.models[0];
     if (typeof first === "string") {
       return first;
@@ -183,7 +180,7 @@ function providerModelId(provider, key) {
 function applyLegacyConfig(merged, raw) {
   const rawModel = isObject(raw.model) ? raw.model : null;
   const hasBaseUrl = Boolean(rawModel && typeof rawModel.baseUrl === "string" && rawModel.baseUrl);
-  const rawProviders = isObject(raw.models) && isObject(raw.models.providers) ? raw.models.providers : null;
+  const rawProviders = isObject(raw.models) && Array.isArray(raw.models.providers) ? raw.models.providers : null;
   const primary =
     isObject(raw.agents) &&
     isObject(raw.agents.defaults) &&
@@ -459,4 +456,5 @@ export function redactConfig(config) {
     copy.gateway.token = "***";
   }
   return copy;
+}
 }
