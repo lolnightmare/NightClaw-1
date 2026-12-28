@@ -344,8 +344,26 @@ export function validateTypedLineContent(line) {
       error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
     };
   }
+  if (text.includes("\n") || text.includes("\r") || text.includes("\\n")) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. Do not include a newline or a literal \\n escape.`,
+    };
+  }
   if (text.includes("```")) {
     return { ok: false, error: `Typed line rejected: ${shown}. Do not include code fences.` };
+  }
+  if (/\b(?:print|io\.write|os\.execute)\s*\(/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. Do not call print, io.write or os.execute.`,
+    };
+  }
+  if (text.replace(/;\s*$/u, "").includes(";")) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. Do not write more than one statement on one line.`,
+    };
   }
   if (TOOL_NAME_RE.test(text)) {
     return { ok: false, error: `Typed line rejected: ${shown}. Do not type a tool name.` };

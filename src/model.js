@@ -146,6 +146,13 @@ export async function chatCompletion(options) {
   if (config.model.responseFormat !== undefined && config.model.responseFormat !== null) {
     body.response_format = config.model.responseFormat;
   }
+  if (
+    Array.isArray(config.model.stopSequences) &&
+    config.model.stopSequences.length > 0 &&
+    config.model.stopSequences.every((value) => typeof value === "string")
+  ) {
+    body.stop = config.model.stopSequences;
+  }
   if (options.tools && options.tools.length > 0) {
     body.tools = options.tools;
     body.tool_choice = "auto";

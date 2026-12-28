@@ -278,6 +278,9 @@ export function normalizeConfig(raw, context) {
     : typeof responseFormatInput === "string" && responseFormatInput.trim()
       ? responseFormatInput.trim()
       : undefined;
+  const stopSequences = Array.isArray(merged.model.stopSequences)
+    ? merged.model.stopSequences.filter((value) => typeof value === "string" && value.length > 0)
+    : [];
 
   const model = {
     provider: String(merged.model.provider || "").trim() || "openai-compatible",
@@ -294,6 +297,7 @@ export function normalizeConfig(raw, context) {
     ...(chatTemplateKwargs ? { chatTemplateKwargs } : {}),
     ...(grammar.trim() ? { grammar } : {}),
     ...(responseFormat !== undefined ? { responseFormat } : {}),
+    ...(stopSequences.length > 0 ? { stopSequences } : {}),
   };
 
   const loop = {

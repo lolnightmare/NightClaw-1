@@ -13,7 +13,7 @@ import {
 } from "./typeline.js";
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
-const MAX_TYPED_LINES_INJECT = 25;
+const RECENT_TYPED_LINES = 3;
 const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
 
 /**
@@ -198,7 +198,7 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
   const loop = config?.loop ?? {};
   const quota = normalizeQuota(loop);
   const typedLinesFile = resolveTypedLinesFile(config);
-  const typedLines = readLastLines(typedLinesFile, MAX_TYPED_LINES_INJECT);
+  const typedLines = readLastLines(typedLinesFile, RECENT_TYPED_LINES);
   const typingState = normalizeTypingState(typingStateFromLoopSync(config, paths));
   if (Number(state.zeroLineFailures ?? 0) >= SHORT_PROMPT_ZERO_LINE_FAILURES) {
     return buildShortTurnPrompt(mission, typedLines, typingState);
@@ -230,10 +230,12 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
     "Reply with a short status. End with QUOTA DONE, DAY DONE, or TASK COMPLETE only when it is true for this mission.",
   );
   if (typedLines !== null && typedLines.length > 0) {
-    lines.push("", "Last typed lines (last " + typedLines.length + "):");
-    for (const line of typedLines) {
-      lines.push("- " + line.trim());
+    const recent = typedLines.slice(-RECENT_TYPED_LINES).map((line) => line.trim());
+    lines.push("", "Last typed lines (last " + recent.length + "):");
+    for (const line of recent) {
+      lines.push("- " + line);
     }
+    lines.push("The next line must differ from all of these last typed lines.");
   }
   if (typingState.currentFile) {
     lines.push(`Current file from CODING_ORDER.md: ${typingState.currentFile}`);
@@ -266,16 +268,18 @@ function buildShortTurnPrompt(mission, typedLines, typingState) {
     .split(/\r?\n/u)
     .slice(0, 2)
     .join("\n");
-  const lastTyped =
+  const recentTyped =
     typedLines && typedLines.length > 0
-      ? String(typedLines[typedLines.length - 1] ?? "").trim()
-      : String(typingState?.lastTypedLine ?? "").trim();
+      ? typedLines.slice(-RECENT_TYPED_LINES).map((line) => String(line ?? "").trim())
+      : [String(typingState?.lastTypedLine ?? "").trim()].filter(Boolean);
   return [
     missionHead,
     "",
-    lastTyped ? `Last typed line: ${lastTyped}` : "Last typed line: none yet",
+    recentTyped.length > 0
+      ? ["Last typed lines:", ...recentTyped.map((line) => `- ${line}`)].join("\n")
+      : "Last typed lines: none yet",
     "",
-    'Type the next new line of the current file with keyboard action "type".',
+    'Type the next new line of the current file with keyboard action "type". It must differ from all of these last typed lines.',
   ].join("\n");
 }
 
