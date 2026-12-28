@@ -117,6 +117,7 @@ export function resolvePaths(env = process.env, homedir = os.homedir(), cwd = pr
 /**
  * Copy legacy settings, memory files and loop state into the NightClaw folder.
  * Existing target files are never overwritten.
+ * @param {ReturnType<typeof resolvePaths>} paths
  */
 export async function migrateLegacyData(paths) {
   const markerPath = path.join(paths.home, MIGRATION_MARKER_NAME);
@@ -460,5 +461,4 @@ export function redactConfig(config) {
     copy.gateway.token = "***";
   }
   return copy;
-}
 }
