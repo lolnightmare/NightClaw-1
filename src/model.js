@@ -123,13 +123,12 @@ export async function chatCompletion(options) {
   if (config.model.apiKey) {
     headers.Authorization = `Bearer ${config.model.apiKey}`;
   }
-  /** @type {Record<string, any>} */
   const body = {
     model: config.model.model,
     messages: options.messages,
     stream: false,
     temperature: config.agent?.temperature ?? 0.2,
-    max_tokens: config.agent?.maxTokens ?? 2048,
+    max_tokens: config.agent?.maxTokens ?? 130,
   };
   const chatTemplateKwargs = config.model.chatTemplateKwargs;
   if (
@@ -140,7 +139,8 @@ export async function chatCompletion(options) {
   ) {
     body.chat_template_kwargs = chatTemplateKwargs;
   }
-  if (typeof config.model.grammar === "string" && config.model.grammar.trim()) {
+  const hasGrammar = typeof config.model.grammar === "string" && config.model.grammar.trim() !== "";
+  if (hasGrammar) {
     body.grammar = config.model.grammar;
   }
   if (config.model.responseFormat !== undefined && config.model.responseFormat !== null) {
@@ -153,7 +153,8 @@ export async function chatCompletion(options) {
   ) {
     body.stop = config.model.stopSequences;
   }
-  if (options.tools && options.tools.length > 0) {
+  // llama.cpp rejects grammar constraints together with tools.
+  if (options.tools && options.tools.length > 0 && !hasGrammar) {
     body.tools = options.tools;
     body.tool_choice = "auto";
   }
@@ -171,7 +172,7 @@ export async function chatCompletion(options) {
       if (options.signal?.aborted) {
         throw new Error("model request aborted");
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(message);
       throw new Error(`model request failed (${url}): ${message}`);
     }
     if (!response.ok) {
@@ -189,13 +190,13 @@ export async function chatCompletion(options) {
     } catch {
       throw new Error("model response is not valid JSON");
     }
-    const choice = Array.isArray(payload?.choices) ? payload.choices[0] : undefined;
+    const choice = Array.isArray(payload?.choices) ? payload?.choices[0] : undefined;
     if (!choice || !choice.message) {
       throw new Error("model response has no choices[0].message");
     }
     return normalizeAssistantMessage(choice.message, choice.finish_reason);
   } finally {
     clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onAbort);
+    options.signal?.removeEventListener("abort", onAbort, () => {});
   }
 }
