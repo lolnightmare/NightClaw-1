@@ -59,9 +59,10 @@ It allows one Lua statement in a keyboard call. `config/keyboard-lua.gbnf` is
 the relaxed grammar. It also allows one-line `if ... then ... end` and
 `for ... do ... end` lines. `config/keyboard.gbnf` stays as the loose variant.
 Set `model.grammar` to the grammar text from `config/keyboard-stmt.gbnf` or
-`config/keyboard-lua.gbnf`, set `model.stopSequences` to `["\\n"]`, and set
-`agent.maxTokens` to 70 to digest one line. NightClaw sends `model.grammar`,
-`model.responseFormat` and `model.stopSequences` in the model request.
+`config/keyboard-lua.gbnf`. NightClaw then sends the grammar without the
+tools list. Tool calls are parsed from the reply text.
+Keep `agent.maxTokens` at about 130. Leave `model.stopSequences` off.
+Keep `model.chatTemplateKwargs` at `enable_thinking: false`.
 
 Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 `NIGHTCLAW_STATE_DIR`, `NIGHTCLAW_LOOP_STATE_DIR`, `NIGHTCLAW_GATEWAY_PORT`,
