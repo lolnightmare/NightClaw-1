@@ -1,3 +1,4 @@
+# applies staged patch on push
 name: nc-patch
 on:
   push:
