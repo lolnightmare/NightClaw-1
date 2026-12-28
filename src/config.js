@@ -151,7 +151,11 @@ export async function migrateLegacyData(paths) {
     });
     return { migrated: true, from: paths.legacyHome };
   } catch (error) {
-    return { migrated: false, from: paths.legacyHome, error: error instanceof Error ? error.message : String(error) };
+    return {
+      migrated: false,
+      from: paths.legacyHome,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -161,7 +165,7 @@ export async function migrateLegacyData(paths) {
  * @returns {string | undefined}
  */
 function providerModelId(provider, key) {
-  if (isObject(provider) && Array.isArray(provider.models)) {
+  if (isObject(provider) && Array.isArray(provider.models) && provider.models.length > 0) {
     const first = provider.models[0];
     if (typeof first === "string") {
       return first;
@@ -180,7 +184,7 @@ function providerModelId(provider, key) {
 function applyLegacyConfig(merged, raw) {
   const rawModel = isObject(raw.model) ? raw.model : null;
   const hasBaseUrl = Boolean(rawModel && typeof rawModel.baseUrl === "string" && rawModel.baseUrl);
-  const rawProviders = isObject(raw.models) && Array.isArray(raw.models.providers) ? raw.models.providers : null;
+  const rawProviders = isObject(raw.models) && isObject(raw.models.providers) ? raw.models.providers : null;
   const primary =
     isObject(raw.agents) &&
     isObject(raw.agents.defaults) &&
