@@ -213,6 +213,48 @@ function guardParsedCall(call) {
 
 /**
  * Parse a model message that sends tool calls as text.
+ * The whole text may hold one call or one plain Lua line.
+ * Otherwise each line is parsed separately, so one reply may hold
+ * several calls.
+ * @param {string} text
+ * @param {Iterable<string>} knownToolNames
+ * @returns {Array<{ name: string, args: Record<string, unknown> }> | null}
+ */
+export function parseMessageTextToolCalls(text, knownToolNames) {
+  const names = knownToolNames instanceof Set ? knownToolNames : new Set(knownToolNames ?? []);
+  if (names.size === 0) {
+    return null;
+  }
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  const single = parseMessageTextToolCall(trimmed, names);
+  if (single) {
+    return [single];
+  }
+  /** @type {Array<{ name: string, args: Record<string, unknown> }>} */
+  const calls = [];
+  for (const raw of String(text ?? "").split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (!line) {
+      continue;
+    }
+    let call = parseTextToolCall(line, names) || parseJsonToolCall(line, names);
+    call = guardParsedCall(call);
+    if (call) {
+      calls.push(call);
+      continue;
+    }
+    if (names.has("keyboard") && validateTypedLineContent(line).ok) {
+      calls.push({ name: "keyboard", args: { action: "type", text: line } });
+    }
+  }
+  return calls.length > 0 ? calls : null;
+}
+
+/**
+ * Parse a model message that sends tool calls as text.
  * The candidate must be the whole trimmed text.
  * Accepts name(args) calls, fenced or bare JSON objects, a keyboard object
  * with action missing or only a text field, and one plain Lua line.
@@ -220,7 +262,7 @@ function guardParsedCall(call) {
  * @param {Iterable<string>} knownToolNames
  * @returns {{ name: string, args: Record<string, unknown> } | null}
  */
-export function parseMessageTextToolCall(text, knownToolNames) {
+function parseMessageTextToolCall(text, knownToolNames) {
   if (knownToolNames === null || knownToolNames === undefined) {
     return null;
   }
@@ -240,7 +282,7 @@ export function parseMessageTextToolCall(text, knownToolNames) {
   if (jsonCall) {
     return jsonCall;
   }
-  if (names.has("keyboard") && !/[\r\n]/u.test(candidate)) {
+  if (names.has("keyboard") && ![\r\n]/u.test(candidate)) {
     const line = candidate.trim();
     if (line && validateTypedLineContent(line).ok) {
       return { name: "keyboard", args: { action: "type", text: line } };
