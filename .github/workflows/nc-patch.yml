@@ -1,0 +1,22 @@
+name: nc-patch
+on:
+  push:
+    paths:
+      - .nc-patch/patch.b64
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          base64 --decode .nc-patch/patch.b64 > /tmp/nc.patch
+          git apply --whitespace=nowarn /tmp/nc.patch
+          git config user.name "lolsnightmare-coder"
+          git config user.email "lols.nightmare@gmail.com"
+          git rm -r .nc-patch .github/workflows/nc-patch.yml
+          git add -A
+          git commit -m "Harden the NightClaw loop for LFM3 replies and typed lines"
+          git push
