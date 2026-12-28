@@ -282,7 +282,7 @@ function parseMessageTextToolCall(text, knownToolNames) {
   if (jsonCall) {
     return jsonCall;
   }
-  if (names.has("keyboard") && ![\r\n]/u.test(candidate)) {
+  if (names.has("keyboard") && !/[\r\n]/u.test(candidate)) {
     const line = candidate.trim();
     if (line && validateTypedLineContent(line).ok) {
       return { name: "keyboard", args: { action: "type", text: line } };
