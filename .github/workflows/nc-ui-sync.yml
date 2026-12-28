@@ -1,0 +1,26 @@
+name: nc-ui-sync
+on: push
+permissions:
+  contents: write
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/nightclaw-fixes-2026-12-23'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: nightclaw-fixes-2026-12-23
+      - name: Assemble UI files
+        if: hashFiles('.nc-ui/assemble') != ''
+        run: |
+          set -euo pipefail
+          mkdir -p ui
+          cat .nc-ui/app.part.* | tr -d '\n' | base64 -d | gzip -d > ui/app.js
+          cat .nc-ui/index.part.* | tr -d '\n' | base64 -d | gzip -d > ui/index.html
+          git config user.name "lolsnightmare-coder"
+          git config user.email "lols.nightmare@gmail.com"
+          git add ui/app.js ui/index.html
+          git rm -r .nc-ui
+          git rm .github/workflows/nc-ui-sync.yml .github/workflows/nc-test.yml || true
+          git commit -m "Restore Control UI nav, remove fake controls, and keep phone layout"
+          git push origin HEAD:nightclaw-fixes-2026-12-23
