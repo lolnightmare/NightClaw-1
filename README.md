@@ -54,6 +54,13 @@ Set `model.contextWindowTokens` to the model context window in tokens (default
 32000). NightClaw trims old turns, caps tool results and leaves space for the
 reply to stay inside this limit.
 
+For LFM3-VL-2B, use `config/keyboard-stmt.gbnf` as the grammar. It allows one
+Lua statement in a keyboard call. `config/keyboard.gbnf` stays as the loose
+variant. Set `model.grammar` to the grammar text from
+`config/keyboard-stmt.gbnf`, set `model.stopSequences` to `["\\n"]`, and set
+`agent.maxTokens` to 70 to digest one line. NightClaw sends `model.grammar`,
+`model.responseFormat` and `model.stopSequences` in the model request.
+
 Environment overrides: `NIGHTCLAW_HOME`, `NIGHTCLAW_CONFIG_PATH`,
 `NIGHTCLAW_STATE_DIR`, `NIGHTCLAW_LOOP_STATE_DIR`, `NIGHTCLAW_GATEWAY_PORT`,
 `NIGHTCLAW_GATEWAY_HOST`, `NIGHTCLAW_WORKSPACE_DIR`, `NIGHTCLAW_MODEL`,
