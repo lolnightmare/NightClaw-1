@@ -409,18 +409,25 @@ export async function runNightclawLoop(options) {
       result.timedOut === true ||
       Boolean(result.error) ||
       (typeof result.exitCode === "number" && result.exitCode !== 0);
-    const typedZeroLines = !failed && result.typedLines === 0 && result.typingMode !== false;
+    const typedZeroLines =
+      typeof result.typedLines === "number" &&
+      result.typedLines === 0 &&
+      result.typingMode !== false;
 
     if (failed || typedZeroLines) {
       current.consecutiveErrors += 1;
-      if (typedZeroLines) {
-        current.zeroLineFailures = Number(current.zeroLineFailures ?? 0) + 1;
-        current.lastError = "turn typed zero lines";
-      } else {
+      if (failed) {
         current.lastError = result.timedOut
           ? `turn timed out after ${turnTimeoutMs}ms`
           : result.error ?? `agent turn exited with code ${result.exitCode}`;
+      } else {
+        current.lastError = "turn typed zero lines";
       }
+      if (typedZeroLines) {
+        current.zeroLineFailures = Number(current.zeroLineFailures ?? 0) + 1;
+      }
+      // Never feed a failed reply into the next prompt.
+      current.lastOutput = "";
       current.lastTurnAt = finishedAt;
       await writeLoopState(paths.stateFile, current);
       await appendTextFile(

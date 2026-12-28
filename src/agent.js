@@ -304,6 +304,7 @@ export async function runAgentTurn(options) {
   const paths = options.paths;
   let typedLinesThisTurn = 0;
   let keyboardTypeAttempts = 0;
+  let noToolReplyFailures = 0;
   const now = options.now ?? Date.now;
   const timeoutMs = Math.max(
     1000,
@@ -396,6 +397,25 @@ export async function runAgentTurn(options) {
       }
       if (toolCalls.length === 0) {
         const content = String(assistant.content ?? "");
+        const finishReason = typeof assistant.finish_reason === "string" ? assistant.finish_reason : "";
+        if (finishReason === "length" || content.trim() === "") {
+          // A failed reply must never go into the transcript or the next
+          // prompt. Drop it and retry the model call.
+          noToolReplyFailures += 1;
+          if (noToolReplyFailures < 2 && step < maxSteps - 1) {
+            continue;
+          }
+          return {
+            output: "",
+            exitCode: 1,
+            error:
+              finishReason === "length"
+                ? "model reply had no tool call and stopped at max_tokens"
+                : "model reply had no tool call and no text",
+            typedLines: typedLinesThisTurn,
+            typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
+          };
+        }
         messages.push({ role: "assistant", content, createdAt: now() });
         await save();
         return {
@@ -405,7 +425,8 @@ export async function runAgentTurn(options) {
           typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
         };
       }
-      messages.push({ ...assistant, createdAt: now() });
+      const { finish_reason: _finishReason, ...assistantMessage } = assistant;
+      messages.push({ ...assistantMessage, createdAt: now() });
       await save();
       for (const call of toolCalls) {
         const name = String(call.function?.name ?? "");

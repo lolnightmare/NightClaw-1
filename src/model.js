@@ -47,8 +47,9 @@ function normalizeContent(content) {
 /**
  * Normalize an OpenAI-compatible assistant message.
  * @param {any} message
+ * @param {string} [finishReason]
  */
-export function normalizeAssistantMessage(message) {
+export function normalizeAssistantMessage(message, finishReason) {
   if (!message || typeof message !== "object") {
     throw new Error("model response has no message");
   }
@@ -76,12 +77,18 @@ export function normalizeAssistantMessage(message) {
   const normalized = {
     ...message,
     role: "assistant",
-    content: content.trim() ? content : reasoning.trim() ? reasoning : content,
+    // Only use reasoning text when there is a real tool call. A reply with
+    // reasoning only and no tool call is failed and must not be stored.
+    content: content.trim() ? content : toolCalls.length > 0 && reasoning.trim() ? reasoning : "",
   };
+  delete normalized.reasoning_content;
   if (toolCalls.length > 0) {
     normalized.tool_calls = toolCalls;
   } else {
     delete normalized.tool_calls;
+  }
+  if (typeof finishReason === "string" && finishReason) {
+    normalized.finish_reason = finishReason;
   }
   return normalized;
 }
@@ -133,6 +140,12 @@ export async function chatCompletion(options) {
   ) {
     body.chat_template_kwargs = chatTemplateKwargs;
   }
+  if (typeof config.model.grammar === "string" && config.model.grammar.trim()) {
+    body.grammar = config.model.grammar;
+  }
+  if (config.model.responseFormat !== undefined && config.model.responseFormat !== null) {
+    body.response_format = config.model.responseFormat;
+  }
   if (options.tools && options.tools.length > 0) {
     body.tools = options.tools;
     body.tool_choice = "auto";
@@ -173,7 +186,7 @@ export async function chatCompletion(options) {
     if (!choice || !choice.message) {
       throw new Error("model response has no choices[0].message");
     }
-    return normalizeAssistantMessage(choice.message);
+    return normalizeAssistantMessage(choice.message, choice.finish_reason);
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);

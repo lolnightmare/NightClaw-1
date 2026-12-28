@@ -32,6 +32,7 @@ export const DEFAULT_CONFIG = {
     turnTimeoutSeconds: 900,
     temperature: 0.2,
     maxTokens: 2048,
+    focus: "",
   },
   model: {
     provider: "openai-compatible",
@@ -40,6 +41,7 @@ export const DEFAULT_CONFIG = {
     model: "local",
     timeoutMs: 120000,
     contextWindowTokens: 32000,
+    grammar: "",
   },
   loop: {
     dailyHoursMin: 0,
@@ -269,6 +271,14 @@ export function normalizeConfig(raw, context) {
     }
   }
 
+  const grammar = typeof merged.model.grammar === "string" ? merged.model.grammar : "";
+  const responseFormatInput = merged.model.responseFormat;
+  const responseFormat = isObject(responseFormatInput)
+    ? structuredClone(responseFormatInput)
+    : typeof responseFormatInput === "string" && responseFormatInput.trim()
+      ? responseFormatInput.trim()
+      : undefined;
+
   const model = {
     provider: String(merged.model.provider || "").trim() || "openai-compatible",
     baseUrl: String(merged.model.baseUrl || "").trim() || String(DEFAULT_CONFIG.model.baseUrl),
@@ -282,6 +292,8 @@ export function normalizeConfig(raw, context) {
       10_000_000,
     ),
     ...(chatTemplateKwargs ? { chatTemplateKwargs } : {}),
+    ...(grammar.trim() ? { grammar } : {}),
+    ...(responseFormat !== undefined ? { responseFormat } : {}),
   };
 
   const loop = {
@@ -358,6 +370,7 @@ export function normalizeConfig(raw, context) {
     ),
     temperature: numberOr(merged.agent.temperature, DEFAULT_CONFIG.agent.temperature, 0, 2),
     maxTokens: numberOr(merged.agent.maxTokens, DEFAULT_CONFIG.agent.maxTokens, 1, 1_000_000),
+    focus: String(merged.agent.focus ?? "").replace(/\s+/gu, " ").trim().slice(0, 300),
   };
 
   return {

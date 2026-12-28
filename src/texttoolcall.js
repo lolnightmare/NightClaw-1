@@ -1,3 +1,8 @@
+import { validateTypedLineContent } from "./typeline.js";
+
+const KEYBOARD_ACTIONS = new Set(["type", "key", "hotkey"]);
+const MOUSE_ACTIONS = new Set(["move", "click", "double_click", "right_click", "middle_click", "scroll", "drag"]);
+
 /**
  * Unwrap a fenced or backtick wrapped tool call candidate.
  * @param {string} text
@@ -82,8 +87,116 @@ export function parseTextToolCall(text, knownToolNames) {
 }
 
 /**
+ * @param {string} text
+ * @returns {Record<string, unknown> | null}
+ */
+function parseJsonObject(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return /** @type {Record<string, unknown>} */ (parsed);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} record
+ * @param {string[]} omit
+ * @returns {Record<string, unknown>}
+ */
+function copyArgs(record, omit) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (!omit.includes(key)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {string} name
+ * @param {Record<string, unknown>} args
+ * @returns {{ name: string, args: Record<string, unknown> }}
+ */
+function normalizeToolArgs(name, args) {
+  const out = { ...args };
+  if (name === "keyboard" && (typeof out.action !== "string" || !KEYBOARD_ACTIONS.has(out.action))) {
+    if (typeof out.key === "string") {
+      out.action = "key";
+    } else if (Array.isArray(out.keys)) {
+      out.action = "hotkey";
+    } else {
+      out.action = "type";
+    }
+  }
+  if (name === "mouse" && typeof out.action !== "string") {
+    out.action = "click";
+  }
+  return { name, args: out };
+}
+
+/**
+ * Parse a JSON object tool call. Accepts a tool name in name/tool, an action
+ * that names a tool (for example keyboard), a keyboard or mouse action, or a
+ * single text field for keyboard type.
+ * @param {string} candidate
+ * @param {Set<string>} names
+ * @returns {{ name: string, args: Record<string, unknown> } | null}
+ */
+function parseJsonToolCall(candidate, names) {
+  const record = parseJsonObject(candidate);
+  if (!record) {
+    return null;
+  }
+  for (const key of ["name", "tool"]) {
+    const value = record[key];
+    if (typeof value === "string" && names.has(value)) {
+      const rawArgs = record.arguments ?? record.args;
+      let args;
+      if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+        args = { .../** @type {Record<string, unknown>} */ (rawArgs) };
+      } else if (typeof rawArgs === "string" && rawArgs.trim()) {
+        args = parseJsonObject(rawArgs) ?? {};
+      } else {
+        args = copyArgs(record, ["name", "tool", "arguments", "args"]);
+      }
+      return normalizeToolArgs(value, args);
+    }
+  }
+  const action = typeof record.action === "string" ? record.action.trim() : "";
+  if (action) {
+    if (names.has(action)) {
+      return normalizeToolArgs(action, copyArgs(record, ["action"]));
+    }
+    if (KEYBOARD_ACTIONS.has(action) && names.has("keyboard")) {
+      return { name: "keyboard", args: { ...record } };
+    }
+    if (MOUSE_ACTIONS.has(action) && names.has("mouse")) {
+      return { name: "mouse", args: { ...record } };
+    }
+    return null;
+  }
+  if (names.has("keyboard") && typeof record.text === "string") {
+    const args = copyArgs(record, ["name", "tool"]);
+    return normalizeToolArgs("keyboard", args);
+  }
+  return null;
+}
+
+/**
  * Parse a model message that sends tool calls as text.
  * The candidate must be the whole trimmed text.
+ * Accepts name(args) calls, fenced or bare JSON objects, a keyboard object
+ * with action missing or only a text field, and one plain Lua line.
  * @param {string} text
  * @param {Iterable<string>} knownToolNames
  * @returns {{ name: string, args: Record<string, unknown> } | null}
@@ -96,5 +209,23 @@ export function parseMessageTextToolCall(text, knownToolNames) {
   if (names.size === 0) {
     return null;
   }
-  return parseTextToolCall(text, names);
+  const candidate = unwrapCandidate(text);
+  if (!candidate) {
+    return null;
+  }
+  const call = parseTextToolCall(candidate, names);
+  if (call) {
+    return call;
+  }
+  const jsonCall = parseJsonToolCall(candidate, names);
+  if (jsonCall) {
+    return jsonCall;
+  }
+  if (names.has("keyboard") && !/[\r\n]/u.test(candidate)) {
+    const line = candidate.trim();
+    if (line && validateTypedLineContent(line).ok) {
+      return { name: "keyboard", args: { action: "type", text: line } };
+    }
+  }
+  return null;
 }

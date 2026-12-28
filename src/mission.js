@@ -14,6 +14,7 @@ import {
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
 const MAX_TYPED_LINES_INJECT = 25;
+const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
 
 /**
  * Read the last count lines of a text file. Returns null when missing.
@@ -196,9 +197,19 @@ export function buildSystemPrompt(context) {
 export function buildTurnMessage(mission, state, turnNumber, config, paths) {
   const loop = config?.loop ?? {};
   const quota = normalizeQuota(loop);
+  const typedLinesFile = resolveTypedLinesFile(config);
+  const typedLines = readLastLines(typedLinesFile, MAX_TYPED_LINES_INJECT);
+  const typingState = normalizeTypingState(typingStateFromLoopSync(config, paths));
+  if (Number(state.zeroLineFailures ?? 0) >= SHORT_PROMPT_ZERO_LINE_FAILURES) {
+    return buildShortTurnPrompt(mission, typedLines, typingState);
+  }
   const lastResult = String(state.lastOutput ?? "").trim();
+  const focus = String(config?.agent?.focus ?? "").trim();
   const lines = [
     String(mission).trim(),
+    ...(focus
+      ? ["", `Focus task: ${focus}`, "Stay on this task. Do not switch to a different project."]
+      : []),
     "",
     "---",
     "NightClaw loop progress:",
@@ -218,15 +229,12 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
     "Fix your own errors. Use tools for real work. Do not claim a check passed unless you ran it and saw the result.",
     "Reply with a short status. End with QUOTA DONE, DAY DONE, or TASK COMPLETE only when it is true for this mission.",
   );
-  const typedLinesFile = resolveTypedLinesFile(config);
-  const typedLines = readLastLines(typedLinesFile, MAX_TYPED_LINES_INJECT);
   if (typedLines !== null && typedLines.length > 0) {
     lines.push("", "Last typed lines (last " + typedLines.length + "):");
     for (const line of typedLines) {
       lines.push("- " + line.trim());
     }
   }
-  const typingState = normalizeTypingState(typingStateFromLoopSync(config, paths));
   if (typingState.currentFile) {
     lines.push(`Current file from CODING_ORDER.md: ${typingState.currentFile}`);
   }
@@ -243,6 +251,32 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * Build the short retry prompt used after two turns in a row typed no line.
+ * @param {string} mission
+ * @param {string[] | null} typedLines
+ * @param {any} typingState
+ * @returns {string}
+ */
+function buildShortTurnPrompt(mission, typedLines, typingState) {
+  const missionHead = String(mission ?? "")
+    .trim()
+    .split(/\r?\n/u)
+    .slice(0, 2)
+    .join("\n");
+  const lastTyped =
+    typedLines && typedLines.length > 0
+      ? String(typedLines[typedLines.length - 1] ?? "").trim()
+      : String(typingState?.lastTypedLine ?? "").trim();
+  return [
+    missionHead,
+    "",
+    lastTyped ? `Last typed line: ${lastTyped}` : "Last typed line: none yet",
+    "",
+    'Type the next new line of the current file with keyboard action "type".',
+  ].join("\n");
 }
 
 /**

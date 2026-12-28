@@ -8,6 +8,13 @@ export const DEFAULT_NEXT_LINES_FILE = "/data/workspace/next-lines.txt";
 export const DEFAULT_CODING_ORDER_FILE = "/data/workspace/CODING_ORDER.md";
 export const TYPING_STATE_VERSION = 1;
 export const REPEAT_BREAK_THRESHOLD = 3;
+export const MAX_TYPED_LINE_CHARS = 100;
+const TOOL_NAME_RE =
+  /\b(?:screen_screenshot|mouse|keyboard|read_file|write_file|shell|memory_note|schedule_task)\b/iu;
+const LUA_KEYWORD_RE =
+  /\b(?:local|function|end|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)\b/u;
+const LUA_OPERATOR_RE = /(?:==|~=|<=|>=|\.\.|[=+\-*/%^#<>])/u;
+const LUA_CALL_RE = /[A-Za-z_][A-Za-z0-9_.:]*\(/u;
 
 const FILE_EXTENSIONS =
   "lua|js|mjs|cjs|ts|tsx|jsx|py|json|md|html|css|scss|txt|rb|go|rs|java|kt|c|h|cpp|hpp|cs|sh|gd|sql|yml|yaml|toml|xml|ini|cfg";
@@ -301,4 +308,53 @@ export async function writeTypingState(filePath, state) {
 export function buildRepeatBreakInstruction(file) {
   const target = file ? `the current file ${file}` : "the current file from CODING_ORDER.md";
   return `The same line was rejected ${REPEAT_BREAK_THRESHOLD} times in a row because it was already typed. Stop repeating it. The next step must type a different, specific next chunk of ${target}. Do not reuse any line that was already typed.`;
+}
+
+/**
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasLuaStructure(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) {
+    return false;
+  }
+  return (
+    LUA_CALL_RE.test(trimmed) ||
+    LUA_KEYWORD_RE.test(trimmed) ||
+    LUA_OPERATOR_RE.test(trimmed) ||
+    /[{}]/u.test(trimmed)
+  );
+}
+
+/**
+ * Reject junk lines before the keyboard tool types them.
+ * @param {string} line
+ * @returns {{ ok: boolean, error: string }}
+ */
+export function validateTypedLineContent(line) {
+  const text = String(line ?? "");
+  const shown = JSON.stringify(text);
+  if (text.trim().startsWith("--")) {
+    return { ok: false, error: `Typed line rejected: ${shown}. Lua comments are not allowed.` };
+  }
+  if (text.length > MAX_TYPED_LINE_CHARS) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
+    };
+  }
+  if (text.includes("```")) {
+    return { ok: false, error: `Typed line rejected: ${shown}. Do not include code fences.` };
+  }
+  if (TOOL_NAME_RE.test(text)) {
+    return { ok: false, error: `Typed line rejected: ${shown}. Do not type a tool name.` };
+  }
+  if (!hasLuaStructure(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. The line has no Lua structure. Use an assignment, a call, a Lua keyword, an operator or a brace.`,
+    };
+  }
+  return { ok: true, error: "" };
 }

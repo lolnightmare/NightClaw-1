@@ -5,6 +5,7 @@ import { expandHome, formatClock, writeJsonFile } from "./util.js";
 import { localDayKey } from "./mission.js";
 import { captureScreenshot, normalizeKeyboardParams, runKeyboardAction, runMouseAction } from "./desktop.js";
 import {
+  MAX_TYPED_LINE_CHARS,
   REPEAT_BREAK_THRESHOLD,
   appendTypedLine,
   buildRepeatBreakInstruction,
@@ -19,6 +20,7 @@ import {
   resolveTypedLinesFile,
   resolveTypingStateFile,
   selectTargetFile,
+  validateTypedLineContent,
   writeTypingState,
 } from "./typeline.js";
 
@@ -26,7 +28,7 @@ const READ_DEFAULT_LIMIT = 2000;
 const READ_MAX_LIMIT = 5000;
 const READ_MAX_BYTES = 400_000;
 const SHELL_OUTPUT_TRUNCATION_MARKER = "\n…[output truncated]\n";
-export const MAX_TYPED_LINE_CHARS = 100;
+export { MAX_TYPED_LINE_CHARS };
 
 export const TOOL_DEFINITIONS = [
   {
@@ -433,9 +435,6 @@ export function createToolExecutor(options) {
           if (params.text.includes("\n")) {
             throw new Error("typed text must be a single line without newline characters");
           }
-          if (params.text.length > MAX_TYPED_LINE_CHARS) {
-            throw new Error(`typed line exceeds ${MAX_TYPED_LINE_CHARS} characters`);
-          }
           const line = String(params.text);
           const typedLinesFile = resolveTypedLinesFile(config);
           const typingStateFile = resolveTypingStateFile(config, paths);
@@ -446,6 +445,18 @@ export function createToolExecutor(options) {
           let targetFile = selectTargetFile(order, typingState.currentFile, requested);
           if (input.nextFile === true) {
             targetFile = nextTargetFile(order, typingState.currentFile);
+          }
+          const contentCheck = validateTypedLineContent(line);
+          if (!contentCheck.ok) {
+            return {
+              ok: false,
+              rejected: true,
+              duplicate: false,
+              typed: false,
+              line,
+              file: targetFile ?? null,
+              error: contentCheck.error,
+            };
           }
           if (targetFile) {
             typingState.currentFile = targetFile;
