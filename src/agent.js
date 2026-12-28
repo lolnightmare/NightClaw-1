@@ -3,7 +3,7 @@ import path from "node:path";
 import { createToolExecutor } from "./tools.js";
 import { chatCompletion } from "./model.js";
 import { buildSystemPrompt } from "./mission.js";
-import { parseMessageTextToolCall } from "./texttoolcall.js";
+import { parseMessageTextToolCalls } from "./texttoolcall.js";
 import { readJsonFile, sanitizeId, writeJsonFile } from "./util.js";
 
 const SCREENSHOT_PLACEHOLDER = "[screenshot image omitted]";
@@ -343,7 +343,8 @@ export async function runAgentTurn(options) {
   const maxSteps = Math.max(1, Number(config.agent?.maxToolSteps ?? 24));
   const maxTranscriptMessages = Math.max(20, Number(config.agent?.maxTranscriptMessages ?? 160));
   const contextWindowTokens = resolveContextWindowTokens(config);
-  const replyTokens = Math.max(1, Number(config.agent?.maxTokens) || 2048);
+  const grammarMode = typeof config.model.grammar === "string" && config.model.grammar.trim() !== "";
+  const replyTokens = Math.max(1, Number(config.agent?.maxTokens) || 130);
   const toolDefinitionTokens = estimateTokens(tools.definitions);
   const maxPromptTokens = Math.max(
     256,
@@ -373,7 +374,8 @@ export async function runAgentTurn(options) {
       const assistant = await chatCompletion({
         config,
         messages: trimMessages(messages, maxTranscriptMessages, maxPromptTokens),
-        tools: options.env?.NIGHTCLAW_TEXT_TOOLS === "1" ? [] : tools.definitions,
+        tools:
+          options.env?.NIGHTCLAW_TEXT_TOOLS === "1" || grammarMode ? [] : tools.definitions,
         signal: controller.signal,
         fetchImpl: options.fetchImpl,
         timeoutMs,
@@ -381,17 +383,19 @@ export async function runAgentTurn(options) {
       let toolCalls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
       if (toolCalls.length === 0) {
         // Some models send tool calls as plain text. Parse them and turn
-        // them into real tool calls.
+        // them into real tool calls. One reply may hold several calls.
         const toolNames = tools.definitions
           .map((definition) => definition?.function?.name)
           .filter((name) => typeof name === "string");
-        const parsed = parseMessageTextToolCall(String(assistant.content ?? ""), toolNames);
-        if (parsed) {
-          toolCalls = [{
-            id: `text_call_${step}`,
-            type: "function",
-            function: { name: parsed.name, arguments: JSON.stringify(parsed.args) },
-          }];
+        const parsedCalls = parseMessageTextToolCalls(String(assistant.content ?? ""), toolNames);
+        if (parsedCalls !== null) {
+          for (const parsed of parsedCalls) {
+            toolCalls.push({
+              id: `text_call_${step}_${toolCalls.length}`,
+              type: "function",
+              function: { name: parsed.name, arguments: JSON.stringify(parsed.args) },
+            });
+          }
           assistant.content = "";
         }
       }
