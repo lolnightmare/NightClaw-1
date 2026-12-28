@@ -99,7 +99,7 @@
   const copyText = async (value) => { try { await navigator.clipboard.writeText(value); } catch { /* ignore */ } };
 
   // views
-  const views = ["chat", "screen", "usage", "customize", "memory", "people", "automations", "new-session", "audit"];
+  const views = ["chat", "screen", "usage", "settings", "agent", "audit"];
   let currentView = "chat";
   let currentPeriod = "today";
   let cachedStatus = null;
@@ -117,13 +117,13 @@
       btn.classList.toggle("active", btn.getAttribute("data-view") === view);
     });
     const title = byId("page-title");
-    const titles = { chat: "Main session", screen: "Screen", usage: "Usage", customize: "Customize", memory: "Memory", people: "People", automations: "Automations", "new-session": "New session", audit: "Audit log" };
+    const titles = { chat: "Chat", screen: "Screen", usage: "Usage", settings: "Settings", agent: "Agent", audit: "Audit log" };
     if (title) title.textContent = titles[view] || "Main session";
-    if (title) title.classList.toggle("center", view === "usage" || view === "customize" || view === "automations");
+    if (title) title.classList.toggle("center", view === "usage" || view === "settings");
     if (view === "screen") refreshScreen();
     if (view === "usage") renderUsage();
-    if (view === "customize") renderCustomize();
-    if (view === "memory") { /* already rendered via status/notes */ }
+    if (view === "settings") renderCustomize();
+    if (view === "agent") { /* already rendered via status/notes */ }
     if (view === "audit") renderAudit();
   };
 
@@ -197,19 +197,11 @@
   });
   byId("agent-menu")?.addEventListener("click", () => openOverlay("app-menu"));
   byId("owner-avatar-btn")?.addEventListener("click", () => openOverlay("app-menu"));
-  byId("automations-btn")?.addEventListener("click", (e) => { e.preventDefault(); openOverlay("automations-panel"); });
   byId("search-btn")?.addEventListener("click", () => openOverlay("search-palette"));
-  byId("new-session-btn")?.addEventListener("click", () => { showView("new-session"); if (window.matchMedia("(max-width: 767px)").matches) closeDrawer(); });
-  byId("menu-pages")?.addEventListener("click", () => { actionsMenu.hidden = true; openOverlay("pages-popup"); });
   byId("promo-close")?.addEventListener("click", () => { const card = byId("promo-card"); if (card) card.style.display = "none"; });
-  byId("auto-new")?.addEventListener("click", () => { closeAllOverlays(); showView("automations"); });
-  byId("auto-all")?.addEventListener("click", () => { closeAllOverlays(); showView("automations"); });
-  byId("auto-paused")?.addEventListener("click", () => { closeAllOverlays(); showView("automations"); });
   byId("screen-advanced-toggle")?.addEventListener("click", () => { const el = byId("screen-advanced"); if (el) el.hidden = !el.hidden; });
 
   // sessions sheet controls
-  byId("sessions-filter")?.addEventListener("click", () => showError(new Error("Filtering sessions is not available yet.")));
-  byId("sessions-new")?.addEventListener("click", () => { showView("new-session"); if (window.matchMedia("(max-width: 767px)").matches) { byId("sessions-sheet")?.classList.add("hidden"); byId("sessions-sheet")?.classList.remove("open"); byId("backdrop")?.classList.remove("show"); closeDrawer(); } });
   byId("session-search")?.addEventListener("input", (event) => {
     const q = String(event.target?.value || "").toLowerCase();
     document.querySelectorAll("#sessions-list .session-row").forEach((row) => {
@@ -218,48 +210,27 @@
     });
   });
 
-  // people controls
-  byId("people-filter")?.addEventListener("click", () => showError(new Error("Filtering people is not available yet.")));
-  byId("people-row-menu")?.addEventListener("click", () => showError(new Error("Person actions are not available yet.")));
 
-  // automations controls
-  byId("auto-filter")?.addEventListener("click", () => showError(new Error("Filtering automations is not available yet.")));
-  byId("auto-page-filter")?.addEventListener("click", () => showError(new Error("Filtering automations is not available yet.")));
-  byId("auto-page-new")?.addEventListener("click", () => showError(new Error("Creating automations is not available yet.")));
-  byId("auto-page-pill")?.addEventListener("click", () => showError(new Error("Creating automations is not available yet.")));
-  byId("auto-tab-all")?.addEventListener("click", (e) => { document.querySelectorAll(".automations-center + .card .tabs button, .view[data-view='automations'] .tabs button").forEach((b) => b.classList.remove("active")); e.currentTarget.classList.add("active"); });
-  byId("auto-tab-paused")?.addEventListener("click", (e) => { document.querySelectorAll(".view[data-view='automations'] .tabs button").forEach((b) => b.classList.remove("active")); e.currentTarget.classList.add("active"); });
 
   // app menu rows
-  byId("app-download")?.addEventListener("click", () => { closeAllOverlays(); showError(new Error("The desktop app download is not available yet.")); });
-  byId("app-settings")?.addEventListener("click", () => { closeAllOverlays(); showView("customize"); });
-  byId("app-update")?.addEventListener("click", () => { closeAllOverlays(); refresh(); });
+  byId("app-settings")?.addEventListener("click", () => { closeAllOverlays(); showView("settings"); });
   byId("app-usage")?.addEventListener("click", () => { closeAllOverlays(); showView("usage"); });
-  byId("app-system")?.addEventListener("click", () => { closeAllOverlays(); showView("memory"); });
-  byId("app-help")?.addEventListener("click", () => { closeAllOverlays(); showError(new Error("Help is not available yet.")); });
+  byId("app-system")?.addEventListener("click", () => { closeAllOverlays(); showView("agent"); });
 
   // pages popup rows
   const pageHandlers = {
-    "page-customize": () => showView("customize"),
+    "page-customize": () => showView("settings"),
     "page-usage": () => showView("usage"),
-    "page-automations": () => showView("automations"),
-    "page-dashboard": () => showError(new Error("Dashboard is not available yet.")),
-    "page-portal": () => showError(new Error("Portal is not available yet.")),
-    "page-meetings": () => showError(new Error("Meetings is not available yet.")),
-    "page-system": () => showView("memory"),
-    "page-workboard": () => showError(new Error("Workboard is not available yet.")),
+    "page-system": () => showView("agent"),
   };
   Object.entries(pageHandlers).forEach(([id, handler]) => {
     byId(id)?.addEventListener("click", () => { closeAllOverlays(); handler(); });
   });
 
   // search palette rows
-  byId("search-new-session")?.addEventListener("click", () => { closeAllOverlays(); showView("new-session"); });
   byId("search-sessions")?.addEventListener("click", () => { closeAllOverlays(); if (window.innerWidth < 768) { byId("sessions-sheet")?.classList.remove("hidden"); byId("sessions-sheet")?.classList.add("open"); byId("backdrop")?.classList.add("show"); } else { byId("sessions-sheet")?.classList.remove("hidden"); } });
-  byId("search-meetings")?.addEventListener("click", () => { closeAllOverlays(); showError(new Error("Meetings is not available yet.")); });
-  byId("search-automations")?.addEventListener("click", () => { closeAllOverlays(); showView("automations"); });
-  byId("search-skills")?.addEventListener("click", () => { closeAllOverlays(); showError(new Error("Skills is not available yet.")); });
-  byId("search-plugins")?.addEventListener("click", () => { closeAllOverlays(); showView("customize"); });
+  byId("menu-pages")?.addEventListener("click", () => { actionsMenu.hidden = true; openOverlay("pages-popup"); });
+  byId("search-plugins")?.addEventListener("click", () => { closeAllOverlays(); showView("settings"); });
   document.querySelectorAll("#search-palette .bottom-tabs button").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#search-palette .bottom-tabs button").forEach((b) => b.classList.remove("active"));
@@ -268,40 +239,22 @@
   });
 
   // customize controls
-  byId("customize-gear")?.addEventListener("click", () => showError(new Error("Plugin settings are not available yet.")));
+  byId("customize-gear")?.addEventListener("click", () => { closeAllOverlays(); showView("settings"); });
   byId("c-search")?.addEventListener("input", (event) => {
-    const empty = document.querySelector("#customize .empty-state .line");
+    const empty = document.querySelector('[data-view="settings"] .empty-state .line');
     if (!empty) return;
     const q = String(event.target?.value || "").trim();
     empty.textContent = q ? "No plugins match your search." : "Results will load when the gateway reconnects.";
   });
-  document.querySelectorAll("#customize .chips button").forEach((btn) => {
+  document.querySelectorAll('[data-view="settings"] .chips button').forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("#customize .chips button").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll('[data-view="settings"] .chips button').forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
     });
   });
 
   // new session view controls
-  const sendNewSession = async () => {
-    const input = byId("new-session-input");
-    const value = input?.value?.trim();
-    if (!value) return;
-    try {
-      await fetchJson("/api/chat", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ text: value }) });
-      if (input) input.value = "";
-      await fetchChat();
-      showView("chat");
-    } catch (error) {
-      showError(error);
-      appendFailedReply(value, error);
-    }
-  };
-  byId("new-session-send")?.addEventListener("click", sendNewSession);
-  byId("new-session-input")?.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); sendNewSession(); } });
 
-  // automations page tabs
-  // (already wired above via auto-tab-*)
   document.querySelectorAll(".overlay").forEach((overlay) => {
     overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.classList.remove("show"); });
   });
@@ -396,7 +349,7 @@
     setText("c-theme", document.documentElement.dataset.theme === "dark" ? "Switch to light" : "Switch to dark");
 
     if (currentView === "usage") renderUsage();
-    if (currentView === "customize") renderCustomize();
+    if (currentView === "settings") renderCustomize();
   };
 
   const renderNotes = (notes) => {
@@ -437,12 +390,31 @@
     card.appendChild(meta);
 
     if (Array.isArray(message?.toolCalls) && message.toolCalls.length > 0) {
-      for (const call of message.toolCalls) {
+      const keys = message.toolCalls.map((call) => `${String(call?.name ?? "")}|${String(call?.args ?? "")}`);
+      let index = 0;
+      while (index < keys.length) {
+        let end = index;
+        while (end + 1 < keys.length && keys[end + 1] === keys[index]) end += 1;
+        const group = message.toolCalls.slice(index, end + 1);
+        const first = group[0];
         const tc = document.createElement("div");
-        tc.className = "toolcall-row";
-        const args = String(call?.args ?? "");
-        tc.textContent = `${call?.name ?? ""}(${args.length > 80 ? args.slice(0, 79) + "…" : args})`;
+        tc.className = "toolcall-row" + (group.length > 1 ? " repeated" : "");
+        const args = String(first?.args ?? "");
+        tc.textContent = `${first?.name ?? ""}(${args.length > 80 ? args.slice(0, 79) + "…" : args})`;
+        if (message.time) {
+          const t = document.createElement("span");
+          t.className = "time";
+          t.textContent = relativeTime(message.time) || formatTime(message.time);
+          tc.appendChild(t);
+        }
+        if (group.length > 1) {
+          const note = document.createElement("span");
+          note.className = "time";
+          note.textContent = `repeat x${group.length}`;
+          tc.appendChild(note);
+        }
         card.appendChild(tc);
+        index = end + 1;
       }
     }
 

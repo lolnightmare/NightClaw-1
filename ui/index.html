@@ -101,6 +101,7 @@
       .rail button.icon:hover { background: var(--panel); color: var(--text); }
       .rail button.icon.active { background: var(--panel-2); color: var(--text); }
       .rail button.icon svg { width: 22px; height: 22px; }
+      .rail button.icon .nav-label { font-size: 0.68rem; color: var(--muted); margin-top: 2px; text-align: center; }
       .rail .bottom-group { display: flex; flex-direction: column; gap: 4px; align-items: center; }
       .rail .bottom-group button.icon { width: 40px; height: 40px; }
       .rail .inbox-badge {
@@ -467,23 +468,25 @@
           <span class="dot"></span>
         </button>
         <div class="group">
-          <button class="icon active" data-view="chat" data-action="sessions" title="Sessions" aria-label="Sessions">
+          <button class="icon" data-view="chat" data-action="sessions" title="Chat" aria-label="Chat">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </button>
-          <button class="icon" data-view="people" title="People" aria-label="People">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          </button>
-          <button class="icon" id="automations-btn" data-view="automations" title="Automations" aria-label="Automations">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
-          <button class="icon" data-view="customize" title="Customize" aria-label="Customize">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          </button>
-          <button class="icon" data-view="usage" title="Usage" aria-label="Usage">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span class="nav-label">Chat</span>
           </button>
           <button class="icon" data-view="screen" title="Screen" aria-label="Screen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <span class="nav-label">Screen</span>
+          </button>
+          <button class="icon" data-view="usage" title="Usage" aria-label="Usage">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span class="nav-label">Usage</span>
+          </button>
+          <button class="icon" data-view="settings" title="Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            <span class="nav-label">Settings</span>
+          </button>
+          <button class="icon" data-view="agent" title="Agent" aria-label="Agent">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span class="nav-label">Agent</span>
           </button>
         </div>
         <div class="spacer"></div>
@@ -491,20 +494,17 @@
           <button class="icon" id="search-btn" title="Search" aria-label="Search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </button>
-          <button class="icon" id="new-session-btn" title="New session" aria-label="New session">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          </button>
           <button class="icon" data-view="chat" title="Home" aria-label="Home">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           </button>
-          <button class="icon" data-view="memory" title="Inbox" aria-label="Inbox">
+          <button class="icon" data-view="agent" title="Agent" aria-label="Agent">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
             <span class="inbox-badge" id="inbox-badge">0</span>
           </button>
           <button class="icon" id="owner-avatar-btn" title="Owner" aria-label="Owner" style="background:#0f766e;color:#fff;border-radius:50%;">
             <span style="font-size:0.8rem;font-weight:600;">N</span>
           </button>
-          <button class="icon" id="settings-btn" title="Settings" aria-label="Settings" data-view="customize">
+          <button class="icon" id="settings-btn" title="Settings" aria-label="Settings" data-view="settings">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             <span class="dot" style="position:absolute;right:6px;bottom:6px;width:8px;height:8px;border-radius:50%;background:var(--ok);border:2px solid var(--bg-soft);"></span>
           </button>
@@ -517,9 +517,6 @@
           <button id="sessions-close" title="Close" aria-label="Close">✕</button>
           <button id="sessions-filter" title="Filter" aria-label="Filter">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-          </button>
-          <button id="sessions-new" title="New session" aria-label="New session">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
         </div>
         <div class="sheet-search">
@@ -556,6 +553,7 @@
         <div class="content">
           <section class="view active" data-view="chat">
             <div class="chat-log" id="chat-log" aria-live="polite"></div>
+            <div class="mission-prompt" id="mission-prompt"></div>
           </section>
 
           <section class="view" data-view="screen">
@@ -591,11 +589,6 @@
                 <button data-period="90d">90 days</button>
                 <button data-period="1y">1 year</button>
                 <button data-period="all">All</button>
-              </div>
-              <div class="stat3">
-                <div><div class="label">Tokens</div><div class="value" id="u-tokens">—</div></div>
-                <div><div class="label">Cost</div><div class="value" id="u-cost">Not priced</div></div>
-                <div><div class="label">Sessions</div><div class="value" id="u-sessions">0</div></div>
               </div>
             </div>
             <div class="card">
@@ -635,7 +628,7 @@
             </div>
           </section>
 
-          <section class="view" data-view="customize">
+          <section class="view" data-view="settings">
             <div class="card">
               <h2 style="font-size:1rem;color:var(--text);margin-bottom:4px;">Customize</h2>
               <div class="sub" style="margin-bottom:10px;">Add capabilities with plugins. <a href="#" style="color:var(--accent)">Learn more</a></div>
@@ -741,7 +734,7 @@
               <div id="audit-list"></div>
             </div>
           </section>
-          <section class="view" data-view="memory">
+          <section class="view" data-view="agent">
             <div class="card">
               <h2>Agent</h2>
               <dl class="kv">
@@ -792,74 +785,8 @@
             </div>
           </section>
 
-          <section class="view" data-view="people">
-            <div class="card">
-              <div class="sheet-header" style="padding:0 0 8px;">
-                <h2 style="font-size:1rem;">People</h2>
-                <button id="people-filter" title="Filter" aria-label="Filter">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-                </button>
-              </div>
-              <div class="activity-row">
-                <span class="pulse"></span>
-                <span>Activity</span>
-              </div>
-              <div class="group-heading">Online</div>
-              <div class="people-row">
-                <span class="avatar">G</span>
-                <span class="name">Shared owner</span>
-                <button id="people-row-menu" class="menu" title="Menu">…</button>
-                <span class="count">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                  81
-                </span>
-              </div>
-              <div style="margin-top:10px;">
-                <span class="branch-pill">
-                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-                  nightclaw-fixes-2026-12-23
-                </span>
-              </div>
-              
-              </div>
-            </div>
-          </section>
 
-          <section class="view" data-view="automations">
-            <div class="automations-center">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-              <h1>Automations</h1>
-              <p>Run recurring tasks and workflows.</p>
-              <button class="pill primary" id="auto-page-pill">+ New automation</button>
-            </div>
-            <div class="card">
-              <div class="sheet-header" style="padding:0 0 8px;">
-                <h2 style="font-size:1rem;">Automations</h2>
-                <button id="auto-page-filter" title="Filter" aria-label="Filter">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-                </button>
-                <button id="auto-page-new" title="New automation" aria-label="New automation">+</button>
-              </div>
-              <div class="tabs">
-                <button class="active" id="auto-tab-all">All runs</button>
-                <button id="auto-tab-paused">Paused</button>
-              </div>
-              <div class="sub">No automations yet.</div>
-            </div>
-          </section>
 
-          <section class="view" data-view="new-session">
-            <div class="new-session">
-              <div class="agent-avatar">
-                <!--NIGHTCLAW_LOGO-->
-              </div>
-              <span class="name-chip">main</span>
-              <div class="composer-pill" style="max-width:520px;">
-                <input id="new-session-input" placeholder="Message main" />
-                <button class="send" id="new-session-send" title="Send">↑</button>
-              </div>
-            </div>
-          </section>
         </div>
       </main>
     </div>
@@ -889,12 +816,7 @@
         <h3>Pages</h3>
         <div class="overlay-row" id="page-customize"><span class="icon">⊞</span><span class="label">Customize</span><span class="pin">📌</span></div>
         <div class="overlay-row" id="page-usage"><span class="icon">⏱</span><span class="label">Usage</span><span class="pin">📌</span></div>
-        <div class="overlay-row" id="page-dashboard"><span class="icon">▦</span><span class="label">Dashboard</span></div>
-        <div class="overlay-row" id="page-portal"><span class="icon">◯</span><span class="label">Portal</span></div>
-        <div class="overlay-row" id="page-meetings"><span class="icon">🎥</span><span class="label">Meetings</span></div>
         <div class="overlay-row" id="page-system"><span class="icon">▨</span><span class="label">System</span></div>
-        <div class="overlay-row" id="page-workboard"><span class="icon"> </span><span class="label">Workboard</span></div>
-        <div class="overlay-row" id="page-automations"><span class="icon">⚙</span><span class="label">Automations</span><span class="pin">📌</span></div>
       </div>
     </div>
 
@@ -902,15 +824,10 @@
       <div class="modal">
         <input class="search-input" placeholder="Search..." />
         <div class="section-head"><span>Navigation</span><span>11</span></div>
-        <div class="overlay-row" id="search-new-session"><span class="icon">+</span><span class="label">+ New session</span></div>
         <div class="overlay-row" id="search-sessions"><span class="icon"> </span><span class="label">Sessions</span></div>
-        <div class="overlay-row" id="search-meetings"><span class="icon"> </span><span class="label">Meetings</span><span class="sub">Meeting notes and transcripts for this Gateway.</span></div>
-        <div class="overlay-row" id="search-automations"><span class="icon"> </span><span class="label">Automations</span></div>
-        <div class="overlay-row" id="search-skills"><span class="icon">⚡</span><span class="label">Skills</span></div>
         <div class="overlay-row" id="search-plugins"><span class="icon"> </span><span class="label">Plugins</span></div>
         <div class="bottom-tabs">
           <button class="active">Search</button>
-          <button>Write</button>
         </div>
       </div>
     </div>
@@ -921,37 +838,13 @@
           <span class="owner-avatar">N</span>
           <span class="owner-name">Owner</span>
         </div>
-        <div class="overlay-row" id="app-download"><span class="icon">⬇</span><span class="label">Download app</span></div>
         <div class="overlay-row" id="app-settings"><span class="icon">⚙</span><span class="label">Settings</span><span class="shortcut">Ctrl ⇧ ,</span></div>
-        <div class="overlay-row" id="app-update"><span class="icon">↻</span><span class="label">Update</span></div>
         <div class="overlay-row" id="app-usage"><span class="icon">⏱</span><span class="label">Usage</span></div>
         <div class="overlay-row" id="app-system"><span class="icon">▨</span><span class="label">System status</span><span class="shortcut">Ctrl ⇧ D</span></div>
-        <div class="overlay-row" id="app-help"><span class="icon">?</span><span class="label">Help</span><span class="chevron">›</span></div>
         <div class="footer"><span>gateway id · 27h ago</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
       </div>
     </div>
 
-    <div class="overlay" id="automations-panel">
-      <div class="modal">
-        <div class="sheet-header" style="padding:0 0 8px;">
-          <h3 style="margin:0;flex:1;font-size:1rem;">Automations</h3>
-          <button id="auto-filter" title="Filter" aria-label="Filter">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
-          </button>
-        </div>
-        <div class="overlay-row" id="auto-new"><span class="icon">+</span><span class="label">+ New automation</span></div>
-        <div class="overlay-row" id="auto-all"><span class="icon"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="2 12 6 12 9 5 12 19 15 8 18 12 22 12"/></svg></span><span class="label">All runs</span></div>
-        <div class="overlay-row" id="auto-paused"><span class="icon">›</span><span class="label">Paused</span></div>
-        <div style="margin-top:10px;">
-          <span class="branch-pill">
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
-            nightclaw-fixes-2026-12-23
-          </span>
-        </div>
-        
-        </div>
-      </div>
-    </div>
 
     <script src="/app.js" defer></script>
   </body>
