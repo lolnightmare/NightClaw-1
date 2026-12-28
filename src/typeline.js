@@ -338,6 +338,12 @@ export function validateTypedLineContent(line) {
   if (text.trim().startsWith("--")) {
     return { ok: false, error: `Typed line rejected: ${shown}. Lua comments are not allowed.` };
   }
+  if (/^(?:while|repeat|until|goto)\b/u.test(text.trim())) {
+    return {
+      ok: false,
+      error: `Typed line rejected: ${shown}. Do not start a line with while, repeat, until or goto.`,
+    };
+  }
   if (text.length > MAX_TYPED_LINE_CHARS) {
     return {
       ok: false,

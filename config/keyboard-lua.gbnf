@@ -1,0 +1,29 @@
+root ::= "{" ws dq "action" dq ws ":" ws dq "keyboard" dq ws "," ws dq "text" dq ws ":" ws dq line dq ws "}"
+dq ::= "\""
+escq ::= "\\\""
+ws ::= " "*
+name ::= [a-zA-Z_][a-zA-Z0-9_]*
+num ::= "-"? [0-9]+ ("." [0-9]+)?
+str ::= "'" [^'\\\n]* "'" | escq [^"\\\n]* escq
+args ::= (expr (ws "," ws expr)*)?
+table ::= "{" ws (field (ws "," ws field)*)? ws "}"
+field ::= name ws "=" ws expr | expr
+params ::= (name (ws "," ws name)*)?
+namelist ::= name (ws "," ws name)*
+exprlist ::= expr (ws "," ws expr)*
+suffix ::= "." name | "[" expr "]" | "(" args ")" | ":" name
+postfix ::= (name | "(" expr ")" | table | num | str) suffix*
+unary ::= ("not " | "-" | "#")? postfix
+binop ::= " == " | " ~= " | " <= " | " >= " | " < " | " > " | " + " | " - " | " * " | " / " | " % " | " ^ " | " .. " | " and " | " or "
+expr ::= unary (binop unary)*
+lvalue ::= name ("." name | "[" expr "]")*
+simple ::= localdecl | assign | call | "return" expr
+localdecl ::= "local " namelist ws "=" ws exprlist
+assign ::= lvalue (ws "," ws lvalue)* ws "=" ws exprlist
+call ::= postfix ("(" args ")" | ":" name "(" args ")")
+ifline ::= "if " expr " then " simple " end"
+forline ::= "for " name " = " expr ws "," ws expr (ws "," ws expr)? " do " simple " end"
+forinline ::= "for " namelist " in " exprlist " do " simple " end"
+localfunc ::= "local function " name "(" params ")"
+funcstart ::= "function " name ("." name)* (":" name)? "(" params ")"
+line ::= simple | ifline | forline | forinline | localfunc | funcstart | "end" | "else" | "elseif " expr " then" | ")" | "}"
