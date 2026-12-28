@@ -335,7 +335,7 @@ export function hasLuaStructure(text) {
 export function validateTypedLineContent(line) {
   const text = String(line ?? "");
   const shown = JSON.stringify(text);
-  if (text.trim().startsWith("--")) {
+  if (text.trim().startsWith("--") || text.trim().startsWith("/*")) {
     return { ok: false, error: `Typed line rejected: ${shown}. Lua comments are not allowed.` };
   }
   if (/^(?:while|repeat|until|goto)\b/u.test(text.trim())) {
