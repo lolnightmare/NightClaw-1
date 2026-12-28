@@ -123,6 +123,7 @@ export async function chatCompletion(options) {
   if (config.model.apiKey) {
     headers.Authorization = `Bearer ${config.model.apiKey}`;
   }
+  /** @type {Record<string, any>} */
   const body = {
     model: config.model.model,
     messages: options.messages,
@@ -172,7 +173,7 @@ export async function chatCompletion(options) {
       if (options.signal?.aborted) {
         throw new Error("model request aborted");
       }
-      const message = error instanceof Error ? error.message : String(message);
+      const message = error instanceof Error ? error.message : String(error);
       throw new Error(`model request failed (${url}): ${message}`);
     }
     if (!response.ok) {
@@ -190,13 +191,13 @@ export async function chatCompletion(options) {
     } catch {
       throw new Error("model response is not valid JSON");
     }
-    const choice = Array.isArray(payload?.choices) ? payload?.choices[0] : undefined;
+    const choice = Array.isArray(payload?.choices) ? payload.choices[0] : undefined;
     if (!choice || !choice.message) {
       throw new Error("model response has no choices[0].message");
     }
     return normalizeAssistantMessage(choice.message, choice.finish_reason);
   } finally {
     clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onAbort, () => {});
+    options.signal?.removeEventListener("abort", onAbort);
   }
 }
