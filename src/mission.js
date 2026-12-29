@@ -14,7 +14,7 @@ import {
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
 const RECENT_TYPED_LINES = 3;
-const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
+export const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
 
 /**
  * Read the last count lines of a text file. Returns null when missing.
@@ -225,12 +225,17 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
     "Reply with a short status. End with QUOTA DONE, DAY DONE, or TASK COMPLETE only when it is true for this mission.",
   );
   if (typedLines !== null && typedLines.length > 0) {
-    const recent = typedLines.slice(-RECENT_TYPED_LINES).map((line) => line.trim());
-    lines.push("", "Last typed lines (last " + recent.length + "):");
-    for (const line of recent) {
-      lines.push("- " + line);
+    const recent = typedLines
+      .slice(-RECENT_TYPED_LINES)
+      .map((line) => line.trim())
+      .filter((line) => line !== String(typingState.repeatContent ?? "").trim());
+    if (recent.length > 0) {
+      lines.push("", "Last typed lines (last " + recent.length + "):");
+      for (const line of recent) {
+        lines.push("- " + line);
+      }
+      lines.push("The next line must differ from all of these last typed lines.");
     }
-    lines.push("The next line must differ from all of these last typed lines.");
   }
   if (typingState.currentFile) {
     lines.push(`Current file from CODING_ORDER.md: ${typingState.currentFile}`);
@@ -265,8 +270,8 @@ function buildShortTurnPrompt(mission, typedLines, typingState) {
     .join("\n");
   const recentTyped =
     typedLines && typedLines.length > 0
-      ? typedLines.slice(-RECENT_TYPED_LINES).map((line) => String(line ?? "").trim())
-      : [String(typingState?.lastTypedLine ?? "").trim()].filter(Boolean);
+      ? typedLines.slice(-RECENT_TYPED_LINES).map((line) => String(line ?? "").trim()).filter((line) => line !== String(typingState.repeatContent ?? "").trim())
+      : [String(typingState?.lastTypedLine ?? "").trim()].filter(Boolean).filter((line) => line !== String(typingState.repeatContent ?? "").trim());
   return [
     missionHead,
     "",

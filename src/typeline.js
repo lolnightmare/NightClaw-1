@@ -350,6 +350,27 @@ export function validateTypedLineContent(line) {
       error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
     };
   }
+  // Reject numeric literals of 10 or more digits.
+  if (/\b\d{10,}\b/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Numeric literals of 10 or more digits are not allowed.`,
+    };
+  }
+  // Reject mashed keywords where a keyword touches the next word with no space.
+  if (/\b(?:local|function|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)[A-Za-z_]/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Keyword mashed into following word with no space.`,
+    };
+  }
+  // Reject a line that repeats the same identifier twice in a row without a space.
+  if (/(\w{2,})\1/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Same identifier repeated without a space.`,
+    };
+  }
   if (text.includes("\n") || text.includes("\r") || text.includes("\\n")) {
     return {
       ok: false,

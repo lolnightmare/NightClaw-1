@@ -4,6 +4,7 @@ import {
   fileExists,
   oneLine,
   readJsonFile,
+  sanitizeId,
   sleep as defaultSleep,
   truncate,
   writeJsonFile,
@@ -16,12 +17,21 @@ import {
   formatRestNote,
   localDayKey,
   nextLocalMidnight,
+  SHORT_PROMPT_ZERO_LINE_FAILURES,
 } from "./mission.js";
 import {
   createFreshState,
   readLoopState,
   writeLoopState,
 } from "./loop-state.js";
+import {
+  resolveTypedLinesFile,
+  resolveTypingStateFile,
+  readTypingState,
+  writeTypingState,
+  normalizeTypingState,
+  readTextFileIfExistsSync,
+} from "./typeline.js";
 import { dailyMinimumReached, dailyQuotaReached } from "./quota.js";
 
 const DEFAULT_SESSION_PREFIX = "nightclaw-loop";
@@ -425,6 +435,78 @@ export async function runNightclawLoop(options) {
       }
       if (typedZeroLines) {
         current.zeroLineFailures = Number(current.zeroLineFailures ?? 0) + 1;
+        // After 2 turns with zero lines, archive this session and start fresh.
+        if (Number(current.zeroLineFailures ?? 0) >= SHORT_PROMPT_ZERO_LINE_FAILURES) {
+          const archivedDay = current.dayKey;
+          const archivedSessionId = current.sessionId;
+          const archivedTurnsToday = current.turnsToday;
+          const typedLinesFile = resolveTypedLinesFile(config);
+          const typingStateFile = resolveTypingStateFile(config, paths);
+          const typingState = normalizeTypingState(await readTypingState(typingStateFile));
+          const archivedCurrentFile = typingState.currentFile ?? "";
+          const lastTyped = readTextFileIfExistsSync(typedLinesFile);
+          const lastTypedLines = lastTyped
+            ? lastTyped
+                .split(/\r?\n/u)
+                .filter((l) => l.trim() !== "")
+                .slice(-3)
+                .map((l) => l.trim())
+                .filter((l) => l !== String(typingState.repeatContent ?? "").trim())
+            : [];
+          const progressSummary = [
+            "# NightClaw session archived",
+            "",
+            `- Day: ${archivedDay}`,
+            `- Session: ${archivedSessionId}`,
+            `- Turns today: ${archivedTurnsToday}`,
+            `- Current file: ${archivedCurrentFile}`,
+            `- Turn: ${turnNumber}`,
+            "",
+            "## Last typed lines (minus rejected line)",
+            ...lastTypedLines.map((l) => `- ${l}`),
+            "",
+            "## State reset",
+            "- Repeat count reset to 0",
+            "- repeatContent cleared",
+          ].join("\n");
+          await appendTextFile(paths.memoryFile, progressSummary + "\n");
+          // Archive the session transcript file.
+          const sessionFile = `${paths.sessionsDir}/${sanitizeId(archivedSessionId)}.json`;
+          const archivedFile = `${paths.sessionsDir}/${sanitizeId(archivedSessionId)}_archived.json`;
+          try {
+            await fs.rename(sessionFile, archivedFile);
+          } catch {
+            // Ignore rename errors (file may not exist).
+          }
+          // Reset typing-state repeat counters.
+          typingState.repeatCount = 0;
+          typingState.repeatContent = null;
+          typingState.lastRejectedLine = null;
+          await writeTypingState(typingStateFile, typingState);
+          // Start a fresh session.
+          current.dayKey = localDayKey(now());
+          current.sessionId = `${sessionPrefix}-${current.dayKey}`;
+          current.turnsToday = 0;
+          current.workMsToday = 0;
+          current.restingUntil = null;
+          current.stopReason = null;
+          current.wakeAt = null;
+          current.consecutiveErrors = 0;
+          current.zeroLineFailures = 0;
+          current.lastError = null;
+          await writeLoopState(paths.stateFile, current);
+          await appendTextFile(
+            paths.logFile,
+            `${new Date(finishedAt).toISOString()} session=${archivedSessionId} archived day=${archivedDay} zeroLines=2\n`,
+          );
+          emit({
+            type: "session-archived",
+            dayKey: current.dayKey,
+            previousSessionId: archivedSessionId,
+            newSessionId: current.sessionId,
+          });
+          continue;
+        }
       }
       // Never feed a failed reply into the next prompt.
       current.lastOutput = "";
