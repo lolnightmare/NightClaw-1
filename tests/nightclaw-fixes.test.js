@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runNightclawLoop } from "../src/loop.js";
-import { localDayKey, nextLocalMidnight } from "../src/mission.js";
+import { buildTurnMessage, localDayKey, nextLocalMidnight } from "../src/mission.js";
 import { createToolExecutor } from "../src/tools.js";
 import {
   RECENT_TYPED_LINE_WINDOW,
@@ -50,19 +50,77 @@ async function countTypedLines(config) {
   }
 }
 
-test("duplicate guard checks only the last 25 typed lines", () => {
-  assert.equal(RECENT_TYPED_LINE_WINDOW, 25);
-  const lines = Array.from({ length: 100 }, (_, index) => `local value${index} = {}`);
+test("duplicate guard checks only the last 5 typed lines", () => {
+  assert.equal(RECENT_TYPED_LINE_WINDOW, 5);
+  const lines = Array.from({ length: 20 }, (_, index) => `local value${index} = {}`);
   assert.equal(isDuplicateTypedLine(lines[0], lines), false);
-  assert.equal(isDuplicateTypedLine(lines[74], lines), false);
-  assert.equal(isDuplicateTypedLine(lines[75], lines), true);
-  assert.equal(isDuplicateTypedLine(`  ${lines[99]}  `, lines), true);
-  const recent = lines.slice(-25);
+  assert.equal(isDuplicateTypedLine(lines[14], lines), false);
+  assert.equal(isDuplicateTypedLine(lines[15], lines), true);
+  assert.equal(isDuplicateTypedLine(`  ${lines[19]}  `, lines), true);
+  const recent = lines.slice(-5);
   assert.equal(isDuplicateTypedLine(lines[0], recent), false);
-  assert.equal(isDuplicateTypedLine(lines[99], recent), true);
-  // The content quality checks keep their current behavior.
+  assert.equal(isDuplicateTypedLine(lines[19], recent), true);
+});
+
+test("relaxed typed-line guard accepts single-line Lua statements", () => {
+  for (const line of [
+    'local piece_type = "k"',
+    "local from_r = math.floor(math.random() * 8) + 1",
+    'local move = {r = "r", c = "c"}',
+    "if move then",
+    "-- a short comment",
+    "move.c = 3",
+    "end",
+    "}",
+    "42",
+    "updateBoard(move)",
+  ]) {
+    assert.equal(validateTypedLineContent(line).ok, true, line);
+  }
   assert.equal(validateTypedLineContent("local board = {}").ok, true);
-  assert.equal(validateTypedLineContent("local " + "x".repeat(100)).ok, false);
+  assert.equal(validateTypedLineContent("-- " + "x ".repeat(298)).ok, true);
+  assert.equal(validateTypedLineContent("-- " + "x ".repeat(299)).ok, false);
+});
+
+test("typed-line guard keeps the hard junk blocks", () => {
+  assert.equal(validateTypedLineContent("").ok, false);
+  assert.equal(validateTypedLineContent("   ").ok, false);
+  assert.equal(validateTypedLineContent("local a = 1\nlocal b = 2").ok, false);
+  assert.equal(validateTypedLineContent("local a = 1\\nlocal b = 2").ok, false);
+  assert.equal(validateTypedLineContent("local r = 4496").ok, false);
+  assert.equal(validateTypedLineContent("localfoo = 1").ok, false);
+  assert.equal(validateTypedLineContent("local foofoo = 1").ok, false);
+});
+
+test("turn message shows the last 12 typed lines and the open block count", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const typedLinesFile = config.loop.typedLinesFile;
+    const typed = Array.from({ length: 20 }, (_, index) => `local value${index} = ${index}`);
+    typed.push("if move then", "function update()");
+    await fs.mkdir(path.dirname(typedLinesFile), { recursive: true });
+    await fs.writeFile(typedLinesFile, typed.join("\n") + "\n", "utf8");
+    const state = {
+      dayKey: "2026-12-25",
+      sessionId: "nightclaw-loop-2026-12-25",
+      turnsToday: 3,
+      lastOutput: "",
+    };
+    const message = buildTurnMessage("YOUR MISSION: build the app", state, 4, config);
+    assert.match(message, /Last typed lines \(last 12\):/);
+    assert.match(message, /local value10 = 10/);
+    assert.doesNotMatch(message, /local value9 = 9/);
+    assert.match(message, /local value19 = 19/);
+    assert.match(message, /if move then/);
+    assert.match(message, /function update\(\)/);
+    assert.match(message, /Open blocks: 2 more function\/if\/for\/while\/do than end\. Close one before starting more\./);
+    const openIndex = message.indexOf("Open blocks:");
+    const listIndex = message.indexOf("- local value19 = 19");
+    assert.ok(openIndex > listIndex);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });
 
 test("keyboard duplicate rejection does not echo the rejected line back", async () => {

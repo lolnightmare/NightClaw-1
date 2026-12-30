@@ -8,10 +8,8 @@ export const DEFAULT_NEXT_LINES_FILE = "/data/workspace/next-lines.txt";
 export const DEFAULT_CODING_ORDER_FILE = "/data/workspace/CODING_ORDER.md";
 export const TYPING_STATE_VERSION = 1;
 export const REPEAT_BREAK_THRESHOLD = 3;
-export const MAX_TYPED_LINE_CHARS = 100;
-export const RECENT_TYPED_LINE_WINDOW = 25;
-const TOOL_NAME_RE =
-  /\b(?:screen_screenshot|mouse|keyboard|read_file|write_file|shell|memory_note|schedule_task)\b/iu;
+export const MAX_TYPED_LINE_CHARS = 600;
+export const RECENT_TYPED_LINE_WINDOW = 5;
 const LUA_KEYWORD_RE =
   /\b(?:local|function|end|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)\b/u;
 const LUA_OPERATOR_RE = /(?:==|~=|<=|>=|\.\.|[=+\-*/%^#<>])/u;
@@ -322,6 +320,12 @@ export function hasLuaStructure(text) {
   if (!trimmed) {
     return false;
   }
+  if (trimmed.startsWith("--") || trimmed.startsWith("/*")) {
+    return true;
+  }
+  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed)) {
+    return true;
+  }
   return (
     LUA_CALL_RE.test(trimmed) ||
     LUA_KEYWORD_RE.test(trimmed) ||
@@ -331,20 +335,22 @@ export function hasLuaStructure(text) {
 }
 
 /**
- * Reject junk lines before the keyboard tool types them.
+ * Reject junk lines before the keyboard tool types them. Accept any single
+ * line Lua statement: assignments, table fields, calls, comments, closing
+ * braces and numeric constants.
  * @param {string} line
  * @returns {{ ok: boolean, error: string }}
  */
 export function validateTypedLineContent(line) {
   const text = String(line ?? "");
   const shown = JSON.stringify(text);
-  if (text.trim().startsWith("--") || text.trim().startsWith("/*")) {
-    return { ok: false, error: `Typed line rejected: ${shown}. Lua comments are not allowed.` };
+  if (text.trim() === "") {
+    return { ok: false, error: `Typed line rejected: ${shown}. The line is empty.` };
   }
-  if (/^(?:while|repeat|until|goto)\b/u.test(text.trim())) {
+  if (text.includes("\n") || text.includes("\r") || text.includes("\\n")) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. Do not start a line with while, repeat, until or goto.`,
+      error: `Typed line rejected: ${shown}. Do not include a newline or a literal \\n escape.`,
     };
   }
   if (text.length > MAX_TYPED_LINE_CHARS) {
@@ -353,11 +359,11 @@ export function validateTypedLineContent(line) {
       error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
     };
   }
-  // Reject numeric literals of 10 or more digits.
-  if (/\b\d{10,}\b/u.test(text)) {
+  // Reject a bare numeric local assignment with no useful content.
+  if (/^\s*local\s+[A-Za-z_]\w*\s*=\s*-?\d+(?:\.\d+)?\s*$/u.test(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: Numeric literals of 10 or more digits are not allowed.`,
+      error: `Typed line rejected: ${shown}. Write a real assignment with meaningful content.`,
     };
   }
   // Reject mashed keywords where a keyword touches the next word with no space.
@@ -374,40 +380,10 @@ export function validateTypedLineContent(line) {
       error: `Typed line rejected: Same identifier repeated without a space.`,
     };
   }
-  if (text.includes("\n") || text.includes("\r") || text.includes("\\n")) {
-    return {
-      ok: false,
-      error: `Typed line rejected: ${shown}. Do not include a newline or a literal \\n escape.`,
-    };
-  }
-  if (text.includes("```")) {
-    return { ok: false, error: `Typed line rejected: ${shown}. Do not include code fences.` };
-  }
-  if (/\b(?:print|io\.write|os\.execute)\s*\(/u.test(text)) {
-    return {
-      ok: false,
-      error: `Typed line rejected: ${shown}. Do not call print, io.write or os.execute.`,
-    };
-  }
-  if (text.replace(/;\s*$/u, "").includes(";")) {
-    return {
-      ok: false,
-      error: `Typed line rejected: ${shown}. Do not write more than one statement on one line.`,
-    };
-  }
-  if (TOOL_NAME_RE.test(text)) {
-    return { ok: false, error: `Typed line rejected: ${shown}. Do not type a tool name.` };
-  }
-  if (text.includes("?")) {
-    return { ok: false, error: `Typed line rejected: ${shown}. Questions are not allowed.` };
-  }
-  if (/^[A-Z][a-z]+\s+[a-z]+\s/u.test(text.trim())) {
-    return { ok: false, error: `Typed line rejected: ${shown}. Do not type an English sentence.` };
-  }
   if (!hasLuaStructure(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. The line has no Lua structure. Use an assignment, a call, a Lua keyword, an operator or a brace.`,
+      error: `Typed line rejected: ${shown}. The line is not a Lua statement, table field, call, comment, brace or number.`,
     };
   }
   return { ok: true, error: "" };

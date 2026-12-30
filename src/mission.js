@@ -13,22 +13,48 @@ import {
 } from "./typeline.js";
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
-const RECENT_TYPED_LINES = 3;
+const RECENT_TYPED_LINES = 12;
 export const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
 
 /**
- * Read the last count lines of a text file. Returns null when missing.
+ * Read all non-empty lines of a text file. Returns null when missing.
  * @param {string} filePath
- * @param {number} count
  * @returns {string[] | null}
  */
-function readLastLines(filePath, count) {
+function readAllLines(filePath) {
   const text = readTextFileIfExistsSync(filePath);
   if (text === null) {
     return null;
   }
-  const lines = text.split(/\r?\n/u).filter((line) => line.trim() !== "");
-  return lines.slice(Math.max(0, lines.length - count));
+  return text.split(/\r?\n/u).filter((line) => line.trim() !== "");
+}
+
+/**
+ * Count open Lua blocks in typed lines: function/if/for/while/do minus end.
+ * @param {string[]} typedLines
+ * @returns {number}
+ */
+export function countOpenLuaBlocks(typedLines) {
+  const text = (Array.isArray(typedLines) ? typedLines : []).join("\n");
+  const openers = (text.match(/\b(?:function|if|for|while|do)\b/gu) ?? []).length;
+  const ends = (text.match(/\bend\b/gu) ?? []).length;
+  return openers - ends;
+}
+
+/**
+ * Build one short prompt line that reports the open Lua block count.
+ * @param {number} openBlocks
+ * @returns {string}
+ */
+export function formatOpenBlocksLine(openBlocks) {
+  const open = Math.trunc(Number(openBlocks) || 0);
+  if (open > 0) {
+    return `Open blocks: ${open} more function/if/for/while/do than end. Close one before starting more.`;
+  }
+  if (open < 0) {
+    return `Open blocks: ${-open} more end than function/if/for/while/do.`;
+  }
+  return "Open blocks: 0. All blocks are closed.";
 }
 
 const IST_TIME_ZONE = "Asia/Kolkata";
@@ -210,7 +236,12 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
   const loop = config?.loop ?? {};
   const quota = normalizeQuota(loop);
   const typedLinesFile = resolveTypedLinesFile(config);
-  const typedLines = readLastLines(typedLinesFile, RECENT_TYPED_LINES);
+  const allTypedLines = readAllLines(typedLinesFile);
+  const typedLines =
+    allTypedLines === null
+      ? null
+      : allTypedLines.slice(Math.max(0, allTypedLines.length - RECENT_TYPED_LINES));
+  const openBlocks = countOpenLuaBlocks(allTypedLines ?? []);
   const typingState = normalizeTypingState(typingStateFromLoopSync(config, paths));
   if (Number(state.zeroLineFailures ?? 0) >= SHORT_PROMPT_ZERO_LINE_FAILURES) {
     return buildShortTurnPrompt(mission, typedLines, typingState);
@@ -251,6 +282,7 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
       for (const line of recent) {
         lines.push("- " + line);
       }
+      lines.push(formatOpenBlocksLine(openBlocks));
       lines.push("The next line must differ from all of these last typed lines.");
     }
   }
