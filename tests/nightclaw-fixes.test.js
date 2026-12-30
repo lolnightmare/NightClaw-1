@@ -88,8 +88,26 @@ test("typed-line guard keeps the hard junk blocks", () => {
   assert.equal(validateTypedLineContent("local a = 1\nlocal b = 2").ok, false);
   assert.equal(validateTypedLineContent("local a = 1\\nlocal b = 2").ok, false);
   assert.equal(validateTypedLineContent("local r = 4496").ok, false);
-  assert.equal(validateTypedLineContent("localfoo = 1").ok, false);
+  assert.equal(validateTypedLineContent('local function ="k".."q"').ok, false);
   assert.equal(validateTypedLineContent("local foofoo = 1").ok, false);
+  assert.equal(validateTypedLineContent("local col = 1").ok, true);
+  assert.equal(validateTypedLineContent("local BOARD_SIZE = 8").ok, true);
+  assert.equal(
+    validateTypedLineContent('local START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"').ok,
+    true,
+  );
+  assert.equal(validateTypedLineContent("local function inside(r, c)").ok, true);
+  assert.equal(validateTypedLineContent("if not inside(r, c) then return nil end").ok, true);
+  assert.equal(validateTypedLineContent("local function inBounds(r, c)").ok, true);
+});
+
+test("typed-line guard accepts every real typed line in the fixture", async () => {
+  const fixturePath = new URL("./fixtures/typed-real-lines.txt", import.meta.url);
+  const text = await fs.readFile(fixturePath, "utf8");
+  const lines = text.split(/\r?\n/u).filter((line) => line.trim() !== "");
+  assert.ok(lines.length > 0);
+  const rejected = lines.filter((line) => !validateTypedLineContent(line).ok);
+  assert.deepEqual(rejected, [], `${rejected.length} of ${lines.length} fixture lines rejected`);
 });
 
 test("turn message shows the last 12 typed lines and the open block count", async () => {

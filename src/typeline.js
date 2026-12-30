@@ -312,6 +312,38 @@ export function buildRepeatBreakInstruction(file) {
 }
 
 /**
+ * Remove quoted Lua string bodies so checks only inspect code.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripQuotedStrings(text) {
+  let out = "";
+  /** @type {string | null} */
+  let quote = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (quote) {
+      if (ch === "\\") {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += " ";
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
  * @param {string} text
  * @returns {boolean}
  */
@@ -359,22 +391,23 @@ export function validateTypedLineContent(line) {
       error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
     };
   }
-  // Reject a bare numeric local assignment with no useful content.
-  if (/^\s*local\s+[A-Za-z_]\w*\s*=\s*-?\d+(?:\.\d+)?\s*$/u.test(text)) {
+  // Reject a bare multi-digit numeric assignment to a one-letter lowercase variable.
+  if (/^\s*local\s+[a-z]\s*=\s*-?\d{2,}(?:\.\d+)?\s*$/u.test(text)) {
     return {
       ok: false,
       error: `Typed line rejected: ${shown}. Write a real assignment with meaningful content.`,
     };
   }
-  // Reject mashed keywords where a keyword touches the next word with no space.
-  if (/\b(?:local|function|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)[A-Za-z_]/u.test(text)) {
+  // Reject a Lua keyword used as a local variable name.
+  if (/\blocal\s+(?:function|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)\s*=/u.test(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: Keyword mashed into following word with no space.`,
+      error: `Typed line rejected: ${shown}. Do not use a Lua keyword as a variable name.`,
     };
   }
   // Reject a line that repeats the same identifier twice in a row without a space.
-  if (/(\w{2,})\1/u.test(text)) {
+  // Ignore quoted string bodies.
+  if (/\b(\w{2,})\1\b/u.test(stripQuotedStrings(text))) {
     return {
       ok: false,
       error: `Typed line rejected: Same identifier repeated without a space.`,
