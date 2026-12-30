@@ -31,6 +31,7 @@ import {
   writeTypingState,
   normalizeTypingState,
   readTextFileIfExistsSync,
+  readTypedLines,
 } from "./typeline.js";
 import { dailyMinimumReached, dailyQuotaReached } from "./quota.js";
 
@@ -337,6 +338,12 @@ export async function runNightclawLoop(options) {
       current.wakeAt = null;
     }
 
+    // Roll over to the new session when the IST day changes while running.
+    if (current.dayKey !== dayKey) {
+      await startSession(current, nowMs);
+      continue;
+    }
+
     // Honor a rest schedule saved by an earlier process.
     if (typeof current.restingUntil === "number") {
       if (current.restingUntil > nowMs) {
@@ -399,6 +406,8 @@ export async function runNightclawLoop(options) {
     }
     emit({ type: "turn-start", dayKey: current.dayKey, sessionId: current.sessionId, turn: turnNumber });
     const turnStartedAt = now();
+    const typedLinesFile = resolveTypedLinesFile(config);
+    const typedLinesBefore = (await readTypedLines(typedLinesFile)).length;
     /** @type {{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }} */
     let result;
     try {
@@ -419,10 +428,8 @@ export async function runNightclawLoop(options) {
       result.timedOut === true ||
       Boolean(result.error) ||
       (typeof result.exitCode === "number" && result.exitCode !== 0);
-    const typedZeroLines =
-      typeof result.typedLines === "number" &&
-      result.typedLines === 0 &&
-      result.typingMode !== false;
+    const typedLinesAfter = (await readTypedLines(typedLinesFile)).length;
+    const typedZeroLines = typedLinesAfter <= typedLinesBefore;
 
     if (failed || typedZeroLines) {
       current.consecutiveErrors += 1;
@@ -440,7 +447,6 @@ export async function runNightclawLoop(options) {
           const archivedDay = current.dayKey;
           const archivedSessionId = current.sessionId;
           const archivedTurnsToday = current.turnsToday;
-          const typedLinesFile = resolveTypedLinesFile(config);
           const typingStateFile = resolveTypingStateFile(config, paths);
           const typingState = normalizeTypingState(await readTypingState(typingStateFile));
           const archivedCurrentFile = typingState.currentFile ?? "";
@@ -483,8 +489,8 @@ export async function runNightclawLoop(options) {
           typingState.repeatContent = null;
           typingState.lastRejectedLine = null;
           await writeTypingState(typingStateFile, typingState);
-          // Start a fresh session.
-          current.dayKey = localDayKey(now());
+          // Start a fresh session with the current IST day key.
+          current.dayKey = localDayKey(finishedAt);
           current.sessionId = `${sessionPrefix}-${current.dayKey}`;
           current.turnsToday = 0;
           current.workMsToday = 0;

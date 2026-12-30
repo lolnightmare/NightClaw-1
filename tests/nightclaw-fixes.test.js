@@ -1,0 +1,275 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { runNightclawLoop } from "../src/loop.js";
+import { localDayKey, nextLocalMidnight } from "../src/mission.js";
+import { createToolExecutor } from "../src/tools.js";
+import {
+  RECENT_TYPED_LINE_WINDOW,
+  isDuplicateTypedLine,
+  validateTypedLineContent,
+} from "../src/typeline.js";
+import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
+
+function clock(startMs) {
+  let nowMs = startMs;
+  return {
+    now: () => nowMs,
+    advance: (ms) => {
+      nowMs += ms;
+    },
+    sleep: async (ms) => {
+      nowMs += ms;
+    },
+  };
+}
+
+function makeLoopConfig(tmp, overrides = {}) {
+  const loop = {
+    workspaceDir: path.join(tmp, "workspace"),
+    idleMs: 10,
+    waitForWake: false,
+    typedLinesFile: path.join(tmp, "workspace", "typed-lines.txt"),
+    ...(overrides.loop ?? {}),
+  };
+  return makeConfig(tmp, { ...overrides, loop });
+}
+
+async function appendTypedLine(config, line) {
+  await fs.mkdir(path.dirname(config.loop.typedLinesFile), { recursive: true });
+  await fs.appendFile(config.loop.typedLinesFile, `${line}\n`, "utf8");
+}
+
+async function countTypedLines(config) {
+  try {
+    const text = await fs.readFile(config.loop.typedLinesFile, "utf8");
+    return text.split(/\r?\n/u).filter((line) => line.trim() !== "").length;
+  } catch {
+    return 0;
+  }
+}
+
+test("duplicate guard checks only the last 25 typed lines", () => {
+  assert.equal(RECENT_TYPED_LINE_WINDOW, 25);
+  const lines = Array.from({ length: 100 }, (_, index) => `local value${index} = {}`);
+  assert.equal(isDuplicateTypedLine(lines[0], lines), false);
+  assert.equal(isDuplicateTypedLine(lines[74], lines), false);
+  assert.equal(isDuplicateTypedLine(lines[75], lines), true);
+  assert.equal(isDuplicateTypedLine(`  ${lines[99]}  `, lines), true);
+  const recent = lines.slice(-25);
+  assert.equal(isDuplicateTypedLine(lines[0], recent), false);
+  assert.equal(isDuplicateTypedLine(lines[99], recent), true);
+  // The content quality checks keep their current behavior.
+  assert.equal(validateTypedLineContent("local board = {}").ok, true);
+  assert.equal(validateTypedLineContent("local " + "x".repeat(100)).ok, false);
+});
+
+test("keyboard duplicate rejection does not echo the rejected line back", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    await appendTypedLine(config, "local board = {}");
+    const executor = createToolExecutor({
+      config,
+      paths,
+      cwd: config.loop.workspaceDir,
+      env: { ...process.env, PATH: "" },
+      platform: "linux",
+      now: () => Date.parse("2026-12-25T10:00:00Z"),
+    });
+    const result = await executor.execute("keyboard", { action: "type", text: "local board = {}" });
+    assert.equal(result.ok, false);
+    assert.equal(result.duplicate, true);
+    assert.equal(result.rejected, true);
+    assert.equal(result.typed, false);
+    assert.equal(result.line, null);
+    assert.match(result.error, /already typed earlier/);
+    assert.match(result.error, /Pick a different next line/);
+    assert.doesNotMatch(result.error, /local board/);
+    assert.doesNotMatch(result.error, /\{\}/);
+    assert.equal(await countTypedLines(config), 1);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a turn with no typed-lines file growth is zero-line even when result.typedLines is positive", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    await appendTypedLine(config, "local existing = {}");
+    const time = clock(Date.parse("2026-12-25T09:00:00Z"));
+    const events = [];
+    let turns = 0;
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async () => {
+        turns += 1;
+        if (turns === 1) {
+          return {
+            output: "Reached the tool step limit (3). Stopping this turn.",
+            exitCode: 0,
+            typedLines: 3,
+          };
+        }
+        return {
+          output: "Reached the tool step limit (3). Stopping this turn.",
+          exitCode: 0,
+        };
+      },
+    });
+    assert.equal(result.reason, "max-turns");
+    assert.equal(turns, 2);
+    const errors = events.filter((event) => event.type === "turn-error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors.every((event) => event.zeroLines === true), true);
+    const archived = events.find((event) => event.type === "session-archived");
+    assert.ok(archived);
+    assert.equal(archived.previousSessionId, "nightclaw-loop-2026-12-25");
+    assert.equal(await countTypedLines(config), 1);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a turn whose typed-lines file grows is not zero-line even when result.typedLines is 0", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    const time = clock(Date.parse("2026-12-25T09:00:00Z"));
+    const events = [];
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 1,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async () => {
+        await appendTypedLine(config, "local added = {}");
+        return { output: "Working", exitCode: 0, typedLines: 0 };
+      },
+    });
+    assert.equal(result.reason, "max-turns");
+    assert.equal(events.some((event) => event.type === "turn-complete"), true);
+    assert.equal(events.some((event) => event.type === "turn-error"), false);
+    assert.equal(result.state.turnsToday, 1);
+    assert.equal(result.state.zeroLineFailures, 0);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("day key and midnight use the Asia/Kolkata date", () => {
+  assert.equal(localDayKey(Date.parse("2026-12-29T18:29:00Z")), "2026-12-29");
+  assert.equal(localDayKey(Date.parse("2026-12-29T18:30:00Z")), "2026-12-30");
+  assert.equal(localDayKey(Date.parse("2026-12-29T23:00:00Z")), "2026-12-30");
+  const noonUtc = Date.parse("2026-12-29T12:00:00Z");
+  assert.equal(nextLocalMidnight(noonUtc), Date.parse("2026-12-29T18:30:00Z"));
+  assert.equal(localDayKey(nextLocalMidnight(noonUtc)), "2026-12-30");
+  assert.equal(
+    localDayKey(nextLocalMidnight(Date.parse("2026-12-29T18:30:00Z"))),
+    "2026-12-31",
+  );
+});
+
+test("a running loop rolls over to the new IST day and session at midnight", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    const time = clock(Date.parse("2026-12-29T18:25:00Z"));
+    const events = [];
+    const sessions = [];
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async (request) => {
+        sessions.push(request.sessionId);
+        await appendTypedLine(config, "local step = {}");
+        if (sessions.length === 1) {
+          time.advance(10 * 60_000);
+          return { output: "Working", exitCode: 0 };
+        }
+        return { output: "TASK COMPLETE", exitCode: 0 };
+      },
+    });
+    assert.equal(result.reason, "TASK COMPLETE");
+    assert.deepEqual(sessions, [
+      "nightclaw-loop-2026-12-29",
+      "nightclaw-loop-2026-12-30",
+    ]);
+    assert.equal(result.state.dayKey, "2026-12-30");
+    assert.equal(result.state.sessionId, "nightclaw-loop-2026-12-30");
+    assert.ok(
+      events.some(
+        (event) =>
+          event.type === "session-start" &&
+          event.previousDayKey === "2026-12-29" &&
+          event.dayKey === "2026-12-30" &&
+          event.sessionId === "nightclaw-loop-2026-12-30",
+      ),
+    );
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("zero-line session rotation uses the new IST day key after midnight", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    await appendTypedLine(config, "local existing = {}");
+    const time = clock(Date.parse("2026-12-29T18:29:00Z"));
+    const events = [];
+    let turns = 0;
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async () => {
+        turns += 1;
+        if (turns === 2) {
+          time.advance(10 * 60_000);
+        }
+        return {
+          output: "Reached the tool step limit (3). Stopping this turn.",
+          exitCode: 0,
+          typedLines: 1,
+        };
+      },
+    });
+    assert.equal(result.reason, "max-turns");
+    const archived = events.find((event) => event.type === "session-archived");
+    assert.ok(archived);
+    assert.equal(archived.previousSessionId, "nightclaw-loop-2026-12-29");
+    assert.equal(archived.dayKey, "2026-12-30");
+    assert.equal(archived.newSessionId, "nightclaw-loop-2026-12-30");
+    assert.equal(result.state.dayKey, "2026-12-30");
+    assert.equal(result.state.sessionId, "nightclaw-loop-2026-12-30");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

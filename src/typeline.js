@@ -9,6 +9,7 @@ export const DEFAULT_CODING_ORDER_FILE = "/data/workspace/CODING_ORDER.md";
 export const TYPING_STATE_VERSION = 1;
 export const REPEAT_BREAK_THRESHOLD = 3;
 export const MAX_TYPED_LINE_CHARS = 100;
+export const RECENT_TYPED_LINE_WINDOW = 25;
 const TOOL_NAME_RE =
   /\b(?:screen_screenshot|mouse|keyboard|read_file|write_file|shell|memory_note|schedule_task)\b/iu;
 const LUA_KEYWORD_RE =
@@ -263,7 +264,9 @@ export function isDuplicateTypedLine(line, typedLines) {
   if (!key) {
     return false;
   }
-  return typedLines.some((typed) => canonicalTypedLine(typed) === key);
+  return typedLines
+    .slice(-RECENT_TYPED_LINE_WINDOW)
+    .some((typed) => canonicalTypedLine(typed) === key);
 }
 
 /**

@@ -23,10 +23,26 @@ function clock(startMs) {
   };
 }
 
+function makeLoopConfig(tmp, overrides = {}) {
+  const loop = {
+    workspaceDir: path.join(tmp, "workspace"),
+    idleMs: 10,
+    waitForWake: false,
+    typedLinesFile: path.join(tmp, "workspace", "typed-lines.txt"),
+    ...(overrides.loop ?? {}),
+  };
+  return makeConfig(tmp, { ...overrides, loop });
+}
+
+async function typeNextLine(config) {
+  await fs.mkdir(path.dirname(config.loop.typedLinesFile), { recursive: true });
+  await fs.appendFile(config.loop.typedLinesFile, "local value = {}\n", "utf8");
+}
+
 test("a session keeps its daily counter past midnight and stops on QUOTA DONE", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const time = clock(new Date(2026, 11, 25, 23, 59, 0).getTime());
     const requests = [];
@@ -42,17 +58,18 @@ test("a session keeps its daily counter past midnight and stops on QUOTA DONE", 
         if (requests.length === 1) {
           time.advance(60_000);
         }
+        await typeNextLine(config);
         return { output: outputs[requests.length - 1] ?? "", exitCode: 0 };
       },
     });
     assert.equal(result.stopped, true);
     assert.equal(result.reason, "QUOTA DONE");
     assert.equal(requests.length, 3);
-    // All turns stay in the session that started on 2026-12-25, even past midnight.
-    assert.equal(requests[0]?.sessionId, "nightclaw-loop-2026-12-25");
-    assert.equal(requests[1]?.sessionId, "nightclaw-loop-2026-12-25");
-    assert.equal(requests[2]?.sessionId, "nightclaw-loop-2026-12-25");
-    assert.equal(result.state.dayKey, "2026-12-25");
+    // All turns stay in the session for the IST day 2026-12-26, even past UTC midnight.
+    assert.equal(requests[0]?.sessionId, "nightclaw-loop-2026-12-26");
+    assert.equal(requests[1]?.sessionId, "nightclaw-loop-2026-12-26");
+    assert.equal(requests[2]?.sessionId, "nightclaw-loop-2026-12-26");
+    assert.equal(result.state.dayKey, "2026-12-26");
     assert.equal(result.state.turnsToday, 3);
     assert.equal(result.state.workMsToday, 60_000);
     assert.equal(result.state.wakeAt, nextLocalMidnight(time.now()));
@@ -62,7 +79,7 @@ test("a session keeps its daily counter past midnight and stops on QUOTA DONE", 
     const log = await fs.readFile(paths.logFile, "utf8");
     assert.match(log, /marker=QUOTA DONE/);
     const saved = await readLoopState(paths.stateFile);
-    assert.equal(saved?.sessionId, "nightclaw-loop-2026-12-25");
+    assert.equal(saved?.sessionId, "nightclaw-loop-2026-12-26");
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -71,7 +88,7 @@ test("a session keeps its daily counter past midnight and stops on QUOTA DONE", 
 test("failed turns do not count as work hours and the loop retries without a restart", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const time = clock(new Date(2026, 11, 25, 9, 0, 0).getTime());
     const requests = [];
@@ -89,6 +106,7 @@ test("failed turns do not count as work hours and the loop retries without a res
           time.advance(60_000);
           return { output: "partial", exitCode: null, timedOut: true, error: "turn timed out" };
         }
+        await typeNextLine(config);
         return { output: "Recovered and finished. TASK COMPLETE", exitCode: 0 };
       },
     });
@@ -112,7 +130,7 @@ test("failed turns do not count as work hours and the loop retries without a res
 test("stops immediately when a stop file exists", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     await fs.mkdir(path.dirname(paths.stopFile), { recursive: true });
     await fs.writeFile(paths.stopFile, "stop", "utf8");
@@ -136,13 +154,16 @@ test("stops immediately when a stop file exists", async () => {
 test("stops on TASK COMPLETE with no scheduled wake and does not restart until reset", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const result = await runNightclawLoop({
       config,
       paths,
       mission: "YOUR MISSION: build the app",
-      runTurn: async () => ({ output: "TASK COMPLETE", exitCode: 0 }),
+      runTurn: async () => {
+        await typeNextLine(config);
+        return { output: "TASK COMPLETE", exitCode: 0 };
+      },
     });
     assert.equal(result.reason, "TASK COMPLETE");
     assert.equal(result.state.wakeAt, null);
@@ -166,7 +187,7 @@ test("stops on TASK COMPLETE with no scheduled wake and does not restart until r
 test("honors a schedule_task rest request even when the turn ends with a stop marker", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const time = clock(new Date(2026, 11, 25, 9, 0, 0).getTime());
     const events = [];
@@ -191,8 +212,10 @@ test("honors a schedule_task rest request even when the turn ends with a stop ma
             }),
             "utf8",
           );
+          await typeNextLine(config);
           return { output: "DAY DONE", exitCode: 0 };
         }
+        await typeNextLine(config);
         return { output: "TASK COMPLETE", exitCode: 0 };
       },
     });
@@ -223,7 +246,7 @@ test("honors a schedule_task rest request even when the turn ends with a stop ma
 test("a cancel request (afterMinutes 0) does not rest", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const time = clock(new Date(2026, 11, 25, 9, 0, 0).getTime());
     const events = [];
@@ -243,8 +266,10 @@ test("a cancel request (afterMinutes 0) does not rest", async () => {
             JSON.stringify({ wakeAt: null, minutes: 0, reason: "cancel", at: time.now() }),
             "utf8",
           );
+          await typeNextLine(config);
           return { output: "Working", exitCode: 0 };
         }
+        await typeNextLine(config);
         return { output: "TASK COMPLETE", exitCode: 0 };
       },
     });
@@ -259,7 +284,7 @@ test("a cancel request (afterMinutes 0) does not rest", async () => {
 test("stops automatically at the daily cap but not at the total goal", async () => {
   const tmp = await makeTempDir();
   try {
-    const daily = makeConfig(tmp, {
+    const daily = makeLoopConfig(tmp, {
       loop: {
         workspaceDir: path.join(tmp, "workspace"),
         idleMs: 10,
@@ -279,6 +304,7 @@ test("stops automatically at the daily cap but not at the total goal", async () 
       sleep: dailyTime.sleep,
       runTurn: async () => {
         dailyTime.advance(5_000);
+        await typeNextLine(daily.config);
         return { output: "Working", exitCode: 0 };
       },
     });
@@ -286,7 +312,7 @@ test("stops automatically at the daily cap but not at the total goal", async () 
     assert.equal(dailyResult.turnsRun, 1);
     assert.match(await fs.readFile(dailyPaths.memoryFile, "utf8"), /Reason: QUOTA DONE/);
 
-    const total = makeConfig(tmp, {
+    const total = makeLoopConfig(tmp, {
       loop: {
         workspaceDir: path.join(tmp, "workspace"),
         idleMs: 10,
@@ -307,6 +333,7 @@ test("stops automatically at the daily cap but not at the total goal", async () 
       sleep: totalTime.sleep,
       runTurn: async () => {
         totalTime.advance(5_000);
+        await typeNextLine(total.config);
         return { output: "Working", exitCode: 0 };
       },
     });
@@ -322,7 +349,7 @@ test("a QUOTA DONE marker is accepted only after the configured daily minimum", 
   const tmp = await makeTempDir();
   try {
     const configFor = (name) =>
-      makeConfig(tmp, {
+      makeLoopConfig(tmp, {
         loop: {
           workspaceDir: path.join(tmp, "workspace"),
           idleMs: 10,
@@ -348,8 +375,10 @@ test("a QUOTA DONE marker is accepted only after the configured daily minimum", 
         earlyTurns += 1;
         if (earlyTurns === 1) {
           earlyTime.advance(3_600_000);
+          await typeNextLine(early.config);
           return { output: "QUOTA DONE", exitCode: 0 };
         }
+        await typeNextLine(early.config);
         return { output: "TASK COMPLETE", exitCode: 0 };
       },
     });
@@ -369,6 +398,7 @@ test("a QUOTA DONE marker is accepted only after the configured daily minimum", 
       sleep: reachedTime.sleep,
       runTurn: async () => {
         reachedTime.advance(10 * 3_600_000);
+        await typeNextLine(reached.config);
         return { output: "QUOTA DONE", exitCode: 0 };
       },
     });
@@ -382,7 +412,7 @@ test("a QUOTA DONE marker is accepted only after the configured daily minimum", 
 test("waitForWake sleeps until next midnight and starts a new session", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp, {
+    const { config } = makeLoopConfig(tmp, {
       loop: {
         workspaceDir: path.join(tmp, "workspace"),
         idleMs: 10,
@@ -409,8 +439,10 @@ test("waitForWake sleeps until next midnight and starts a new session", async ()
         sessions.push(request.sessionId);
         if (sessions.length === 1) {
           time.advance(5_000);
+          await typeNextLine(config);
           return { output: "Working", exitCode: 0 };
         }
+        await typeNextLine(config);
         return { output: "TASK COMPLETE", exitCode: 0 };
       },
     });
@@ -433,7 +465,7 @@ test("waitForWake sleeps until next midnight and starts a new session", async ()
 test("once mode and maxTurns stop cleanly, and mission is required", async () => {
   const tmp = await makeTempDir();
   try {
-    const { config } = makeConfig(tmp);
+    const { config } = makeLoopConfig(tmp);
     const paths = makeLoopPaths(tmp, config);
     const time = clock(new Date(2026, 11, 25, 9, 0, 0).getTime());
     const once = await runNightclawLoop({
@@ -443,7 +475,10 @@ test("once mode and maxTurns stop cleanly, and mission is required", async () =>
       once: true,
       now: time.now,
       sleep: time.sleep,
-      runTurn: async () => ({ output: "working", exitCode: 0 }),
+      runTurn: async () => {
+        await typeNextLine(config);
+        return { output: "working", exitCode: 0 };
+      },
     });
     assert.equal(once.reason, "once");
     assert.equal(once.turnsRun, 1);
@@ -456,7 +491,10 @@ test("once mode and maxTurns stop cleanly, and mission is required", async () =>
       maxTurns: 2,
       now: time.now,
       sleep: time.sleep,
-      runTurn: async () => ({ output: "working", exitCode: 0 }),
+      runTurn: async () => {
+        await typeNextLine(config);
+        return { output: "working", exitCode: 0 };
+      },
     });
     assert.equal(limited.reason, "max-turns");
     assert.equal(limited.turnsRun, 2);

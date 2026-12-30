@@ -31,16 +31,33 @@ function readLastLines(filePath, count) {
   return lines.slice(Math.max(0, lines.length - count));
 }
 
+const IST_TIME_ZONE = "Asia/Kolkata";
+const IST_OFFSET_MS = 330 * 60_000;
+const IST_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: IST_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/**
+ * @param {number} timestampMs
+ * @returns {{ year: number, month: number, day: number }}
+ */
+function istDateParts(timestampMs) {
+  const parts = IST_DATE_FORMATTER.formatToParts(new Date(timestampMs));
+  const value = (/** @type {Intl.DateTimeFormatPartTypes} */ type) =>
+    Number(parts.find((part) => part.type === type)?.value ?? 0);
+  return { year: value("year"), month: value("month"), day: value("day") };
+}
+
 /**
  * @param {number} timestampMs
  * @returns {string}
  */
 export function localDayKey(timestampMs) {
-  const date = new Date(timestampMs);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  const { year, month, day } = istDateParts(timestampMs);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /**
@@ -48,8 +65,8 @@ export function localDayKey(timestampMs) {
  * @returns {number}
  */
 export function nextLocalMidnight(timestampMs) {
-  const date = new Date(timestampMs);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0).getTime();
+  const { year, month, day } = istDateParts(timestampMs);
+  return Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0) - IST_OFFSET_MS;
 }
 
 /**

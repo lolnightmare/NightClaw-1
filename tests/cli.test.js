@@ -175,6 +175,14 @@ test("loop run works end to end with a model server and the file tools", async (
                     arguments: JSON.stringify({ path: "e2e.txt", content: "nightclaw works on its own code" }),
                   },
                 },
+                {
+                  id: "call_e2e_typed",
+                  type: "function",
+                  function: {
+                    name: "write_file",
+                    arguments: JSON.stringify({ path: "typed-lines.txt", content: "local e2e = {}\n" }),
+                  },
+                },
               ],
             },
           },
@@ -200,7 +208,7 @@ test("loop run works end to end with a model server and the file tools", async (
       path.join(configDir, "nightclaw.json"),
       JSON.stringify({
         model: { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "e2e-key", model: "e2e-model" },
-        loop: { workspaceDir: workspace, waitForWake: false, idleMs: 10 },
+        loop: { workspaceDir: workspace, waitForWake: false, idleMs: 10, typedLinesFile: "typed-lines.txt" },
       }),
       "utf8",
     );

@@ -474,14 +474,14 @@ export function createToolExecutor(options) {
                 ? buildRepeatBreakInstruction(targetFile)
                 : undefined;
             const error =
-              `Typed line rejected as duplicate: ${JSON.stringify(line)}. That exact line was already typed. ` +
-              `Do not type it again.${repeatWarning ? ` ${repeatWarning}` : ""}`;
+              `Typed line rejected as duplicate. That exact line was already typed earlier. ` +
+              `Pick a different next line.${repeatWarning ? ` ${repeatWarning}` : ""}`;
             return {
               ok: false,
               rejected: true,
               duplicate: true,
               typed: false,
-              line,
+              line: null,
               file: targetFile ?? null,
               repeatCount: typingState.repeatCount,
               repeatWarning,
