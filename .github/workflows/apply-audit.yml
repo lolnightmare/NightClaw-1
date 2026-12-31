@@ -11,7 +11,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: nightclaw-fixes-2026-12-23
-          fetch-depth: 0
       - name: Apply audit patch
         run: |
           cat .audit/part00 .audit/part01 .audit/part02 .audit/part03 | base64 -d | xz -d > /tmp/audit.patch
