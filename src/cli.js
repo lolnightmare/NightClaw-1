@@ -255,6 +255,7 @@ async function runLoopCommand(args, context) {
         config,
         paths,
         mission,
+        missionFile,
         turnTimeoutMs,
         idleMs,
         maxTurns,

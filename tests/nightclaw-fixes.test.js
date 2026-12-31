@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { runNightclawLoop } from "../src/loop.js";
+import { isDreamOrMemoryMission, runNightclawLoop } from "../src/loop.js";
 import { buildTurnMessage, localDayKey, nextLocalMidnight } from "../src/mission.js";
 import { createToolExecutor } from "../src/tools.js";
 import {
@@ -272,6 +272,73 @@ test("a turn whose typed-lines file grows is not zero-line even when result.type
     assert.equal(events.some((event) => event.type === "turn-error"), false);
     assert.equal(result.state.turnsToday, 1);
     assert.equal(result.state.zeroLineFailures, 0);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("dream and memory-pass turns are not judged on typed lines", async () => {
+  assert.equal(isDreamOrMemoryMission("YOUR MISSION: build the app"), false);
+  assert.equal(isDreamOrMemoryMission("YOUR MISSION: run the dream pass"), true);
+  assert.equal(isDreamOrMemoryMission("YOUR MISSION: memory pass"), true);
+  assert.equal(
+    isDreamOrMemoryMission("YOUR MISSION: update notes", "/box/nc-mission-dream.md"),
+    true,
+  );
+  assert.equal(
+    isDreamOrMemoryMission("YOUR MISSION: update notes", "/box/nc-mission-memory-pass.md"),
+    true,
+  );
+
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    await appendTypedLine(config, "local existing = {}");
+    const time = clock(Date.parse("2026-12-25T09:00:00Z"));
+    const events = [];
+    let turns = 0;
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: run the nightly dream pass and save memory notes",
+      maxTurns: 3,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async () => {
+        turns += 1;
+        return { output: "Completed tool calls for the dream pass.", exitCode: 0 };
+      },
+    });
+    assert.equal(result.reason, "max-turns");
+    assert.equal(turns, 3);
+    assert.equal(events.some((event) => event.type === "session-archived"), false);
+    assert.equal(events.some((event) => event.type === "turn-error"), false);
+    assert.equal(events.filter((event) => event.type === "turn-complete").length, 3);
+    assert.equal(result.state.turnsToday, 3);
+    assert.equal(result.state.zeroLineFailures, 0);
+    assert.equal(result.state.sessionId, "nightclaw-loop-2026-12-25");
+    assert.equal(await countTypedLines(config), 1);
+
+    const memoryPaths = makeLoopPaths(path.join(tmp, "memory"), config);
+    const memoryEvents = [];
+    const memoryResult = await runNightclawLoop({
+      config,
+      paths: memoryPaths,
+      mission: "YOUR MISSION: update notes from the last session",
+      missionFile: "/box/nc-mission-memory.md",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => memoryEvents.push(event),
+      runTurn: async () => ({ output: "Saved memory notes.", exitCode: 0 }),
+    });
+    assert.equal(memoryResult.reason, "max-turns");
+    assert.equal(memoryEvents.some((event) => event.type === "session-archived"), false);
+    assert.equal(memoryEvents.some((event) => event.type === "turn-error"), false);
+    assert.equal(memoryResult.state.turnsToday, 2);
+    assert.equal(memoryResult.state.zeroLineFailures, 0);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

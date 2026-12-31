@@ -52,6 +52,22 @@ function isMarker(reason) {
 }
 
 /**
+ * A dream or memory pass does not type Lua lines. Do not judge it on typed lines.
+ * @param {string} mission
+ * @param {string} [missionFile]
+ * @returns {boolean}
+ */
+export function isDreamOrMemoryMission(mission, missionFile = "") {
+  const text = String(mission ?? "");
+  if (/\bdream(?:ing)?\b|\bmemory[\s_-]+(?:pass|cycle|consolidation)\b/iu.test(text)) {
+    return true;
+  }
+  const file = String(missionFile ?? "").replace(/\\/gu, "/");
+  const base = file.slice(file.lastIndexOf("/") + 1);
+  return /(?:^|[._-])(?:dream(?:ing)?|memory(?:[._-]?pass)?)(?:[._-]|$)/iu.test(base);
+}
+
+/**
  * Turn a rest-request.json record into a rest plan. A non-positive
  * afterMinutes value, or a wake time that is not in the future, cancels the
  * rest.
@@ -89,6 +105,7 @@ export function planRestRequest(request, nowMs) {
  *   paths?: ReturnType<typeof createLoopPaths>,
  *   stateDir?: string,
  *   mission: string,
+ *   missionFile?: string,
  *   runTurn: (request: { sessionId: string, message: string, timeoutMs: number, turn: number }) => Promise<{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }>,
  *   now?: () => number,
  *   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
@@ -123,6 +140,7 @@ export async function runNightclawLoop(options) {
   if (!mission) {
     throw new Error("nightclaw agent loop requires a non-empty mission prompt");
   }
+  const dreamOrMemoryMission = isDreamOrMemoryMission(mission, options.missionFile);
 
   /** @type {any} */
   let state = await readLoopState(paths.stateFile);
@@ -386,6 +404,10 @@ export async function runNightclawLoop(options) {
       return finish("once", now(), current, { skipNote: true });
     }
 
+    if (dreamOrMemoryMission && Number(current.zeroLineFailures ?? 0) !== 0) {
+      current.zeroLineFailures = 0;
+      await writeLoopState(paths.stateFile, current);
+    }
     const turnNumber = current.turnsToday + 1;
     let message = buildTurnMessage(mission, current, turnNumber, config, paths);
     try {
@@ -429,7 +451,7 @@ export async function runNightclawLoop(options) {
       Boolean(result.error) ||
       (typeof result.exitCode === "number" && result.exitCode !== 0);
     const typedLinesAfter = (await readTypedLines(typedLinesFile)).length;
-    const typedZeroLines = typedLinesAfter <= typedLinesBefore;
+    const typedZeroLines = !dreamOrMemoryMission && typedLinesAfter <= typedLinesBefore;
 
     if (failed || typedZeroLines) {
       current.consecutiveErrors += 1;
