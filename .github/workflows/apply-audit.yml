@@ -1,5 +1,6 @@
 name: apply-audit
 on:
+  push:
   workflow_dispatch:
 permissions:
   contents: write
