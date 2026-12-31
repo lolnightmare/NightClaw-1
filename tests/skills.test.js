@@ -81,3 +81,20 @@ test("github search parses SKILL.md frontmatter", async () => {
   const result = await manager.search("parsed");
   assert.ok(result.results.some((r) => r.name === "parsed-skill"));
 });
+
+test("skill names with path parts are rejected", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "nc-skills-"));
+  const skillsDir = path.join(tmp, "skills");
+  const manager = createSkillManager({ skillsDir, env: process.env, now: () => Date.now() });
+  await manager.init();
+  try {
+    const bad = await makeDir({ "SKILL.md": "---\nname: ..\ndescription: bad\n---\nBody." });
+    await assert.rejects(() => manager.install({ type: "local", path: bad }), /simple folder name/);
+    await assert.rejects(() => manager.create({ name: "..", description: "x", body: "y" }), /name is required/);
+    const slash = await makeDir({ "SKILL.md": "---\nname: ../escape\ndescription: bad\n---\nBody." });
+    await assert.rejects(() => manager.install({ type: "local", path: slash }), /simple folder name/);
+    assert.equal(await fs.readdir(tmp).then((items) => items.includes("escape")), false);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

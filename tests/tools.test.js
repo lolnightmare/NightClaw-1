@@ -124,6 +124,29 @@ test("shell returns exit codes, output and enforces timeout and cap", async () =
   }
 });
 
+test("shell stops at once when the turn is already aborted", async () => {
+  const { tmp, config, paths } = await setup({ tools: { shellTimeoutMs: 5000, maxOutputChars: 1000 } });
+  try {
+    const started = Date.now();
+    const controller = new AbortController();
+    controller.abort();
+    const abortable = createToolExecutor({
+      config,
+      paths,
+      cwd: config.loop.workspaceDir,
+      env: { ...process.env, PATH: "" },
+      platform: "linux",
+      signal: controller.signal,
+    });
+    const result = await abortable.execute("shell", { command: "/bin/sleep 5", timeoutMs: 5000 });
+    assert.equal(result.ok, false);
+    assert.equal(result.timedOut, false);
+    assert.ok(Date.now() - started < 4000);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test("memory_note appends to daily memory and progress without overwriting", async () => {
   const { tmp, executor, paths } = await setup();
   try {

@@ -489,11 +489,14 @@ export async function runNightclawLoop(options) {
           typingState.repeatContent = null;
           typingState.lastRejectedLine = null;
           await writeTypingState(typingStateFile, typingState);
-          // Start a fresh session with the current IST day key.
-          current.dayKey = localDayKey(finishedAt);
+          // Start a fresh session with the current IST day key. Keep the
+          // daily counters when the day did not change.
+          const nextDayKey = localDayKey(finishedAt);
+          const dayChanged = nextDayKey !== archivedDay;
+          current.dayKey = nextDayKey;
           current.sessionId = `${sessionPrefix}-${current.dayKey}`;
-          current.turnsToday = 0;
-          current.workMsToday = 0;
+          current.turnsToday = dayChanged ? 0 : current.turnsToday;
+          current.workMsToday = dayChanged ? 0 : current.workMsToday;
           current.restingUntil = null;
           current.stopReason = null;
           current.wakeAt = null;

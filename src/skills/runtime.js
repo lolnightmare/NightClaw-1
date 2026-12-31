@@ -8,6 +8,7 @@ const execFileAsync = promisify(execFile);
 
 function sanitizeName(value) {
   const cleaned = String(value || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (cleaned === "." || cleaned === "..") return "";
   return cleaned;
 }
 
@@ -42,6 +43,9 @@ function validateSkillMarkdown(text) {
   let description = String(parsed.meta.description || "").trim();
   if (!description) description = firstNonHeadingLine(parsed.body);
   if (!name) return { ok: false, reason: "SKILL.md is missing a name in frontmatter", parsed };
+  if (name === "." || name === ".." || /[\\/\0]/u.test(name)) {
+    return { ok: false, reason: "SKILL.md name must be a simple folder name", parsed };
+  }
   return { ok: true, reason: "", name, description, body: parsed.body.trim(), meta: parsed.meta };
 }
 
@@ -259,15 +263,18 @@ export function createSkillManager(options) {
     }
     const parent = path.dirname(skillFile);
     const origin = source.origin || "github";
-    const installed = await installLocal(parent, origin, { type: "github", repo, path: source.path || path.relative(root, skillFile) });
-    const record = skills.get(installed.name);
-    if (record) {
-      record.origin = origin;
-      record.source = { type: "github", repo, path: source.path || path.relative(root, skillFile) };
+    try {
+      const installed = await installLocal(parent, origin, { type: "github", repo, path: source.path || path.relative(root, skillFile) });
+      const record = skills.get(installed.name);
+      if (record) {
+        record.origin = origin;
+        record.source = { type: "github", repo, path: source.path || path.relative(root, skillFile) };
+      }
+      await writeIndex();
+      return skills.get(installed.name);
+    } finally {
+      await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
     }
-    await writeIndex();
-    await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
-    return skills.get(installed.name);
   }
 
   async function listPackSkills(source) {

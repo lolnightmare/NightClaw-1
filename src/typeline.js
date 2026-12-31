@@ -10,6 +10,8 @@ export const TYPING_STATE_VERSION = 1;
 export const REPEAT_BREAK_THRESHOLD = 3;
 export const MAX_TYPED_LINE_CHARS = 600;
 export const RECENT_TYPED_LINE_WINDOW = 5;
+export const REST_COMMENT_RE = /^--\s*REST\s+\d+\s*$/u;
+export const STOP_COMMENT_RE = /^--\s*STOP\b.*$/u;
 const LUA_KEYWORD_RE =
   /\b(?:local|function|end|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)\b/u;
 const LUA_OPERATOR_RE = /(?:==|~=|<=|>=|\.\.|[=+\-*/%^#<>])/u;
@@ -245,11 +247,58 @@ export async function appendTypedLine(filePath, line) {
 }
 
 /**
+ * Remove a trailing counter such as " --24" from a typed line.
+ * @param {string} line
+ * @returns {string}
+ */
+export function stripTrailingCounter(line) {
+  return String(line ?? "").trim().replace(/\s+--\d+\s*$/u, "").trim();
+}
+
+/**
  * @param {string} line
  * @returns {string}
  */
 export function canonicalTypedLine(line) {
-  return String(line ?? "").trim();
+  return stripTrailingCounter(line);
+}
+
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
+export function isRestComment(line) {
+  return REST_COMMENT_RE.test(canonicalTypedLine(line));
+}
+
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
+export function isStopComment(line) {
+  return STOP_COMMENT_RE.test(canonicalTypedLine(line));
+}
+
+/**
+ * Allow rest and stop comments only in the turn window set by the supervisor.
+ * @param {string} line
+ * @param {{ allowRest?: boolean, allowStop?: boolean, previousLine?: string | null }} [options]
+ * @returns {{ ok: boolean, error: string }}
+ */
+export function validateTypedLineWindow(line, options = {}) {
+  const text = canonicalTypedLine(line);
+  if (isRestComment(text)) {
+    if (!options.allowRest) {
+      return { ok: false, error: `Typed line rejected: A rest comment is not allowed in this turn window.` };
+    }
+    if (isRestComment(options.previousLine ?? "")) {
+      return { ok: false, error: `Typed line rejected: The previous typed line is already a rest comment.` };
+    }
+  }
+  if (isStopComment(text) && !options.allowStop) {
+    return { ok: false, error: `Typed line rejected: A stop comment is not allowed in this turn window.` };
+  }
+  return { ok: true, error: "" };
 }
 
 /**
@@ -375,34 +424,61 @@ export function hasLuaStructure(text) {
  */
 export function validateTypedLineContent(line) {
   const text = String(line ?? "");
-  const shown = JSON.stringify(text);
   if (text.trim() === "") {
-    return { ok: false, error: `Typed line rejected: ${shown}. The line is empty.` };
+    return { ok: false, error: `Typed line rejected: The line is empty.` };
   }
   if (text.includes("\n") || text.includes("\r") || text.includes("\\n")) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. Do not include a newline or a literal \\n escape.`,
+      error: `Typed line rejected: Do not include a newline or a literal \\n escape.`,
     };
   }
   if (text.length > MAX_TYPED_LINE_CHARS) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
+      error: `Typed line rejected: The line is longer than ${MAX_TYPED_LINE_CHARS} characters.`,
     };
   }
   // Reject a bare multi-digit numeric assignment to a one-letter lowercase variable.
   if (/^\s*local\s+[a-z]\s*=\s*-?\d{2,}(?:\.\d+)?\s*$/u.test(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. Write a real assignment with meaningful content.`,
+      error: `Typed line rejected: Write a real assignment with meaningful content.`,
+    };
+  }
+  // Reject a tool call wrapper such as "type = 'local board = ...'".
+  if (/^\s*type\s*=\s*['"]/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Write only the Lua code line, not a tool call wrapper.`,
+    };
+  }
+  // Reject two block endings on one line, for example "end end".
+  if (/^end(?:\s+end)+\s*$/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Write one row. Use one end per line.`,
+    };
+  }
+  // Reject a tool name plus a Python-style set literal, for example "Enter ={'a', 'a'}".
+  if (/^\s*(?:Enter|Tab|Escape|Backspace|keyboard)\s*=/u.test(text) || /\bEnter\s*=\s*\{/u.test(text) || /^\s*\{\s*"action"\s*:/u.test(text) || /"action"\s*:\s*"(?:keyboard|type|key|hotkey)"/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Write only one Lua code line. Do not type key names or set braces.`,
+    };
+  }
+  // Reject broken table fields and unfinished assignments.
+  if (/==\s*\{|\{\s*\w[\w.]*\s*==|\{\s*\w[\w.]*\s*==\{|=\s*$/u.test(text)) {
+    return {
+      ok: false,
+      error: `Typed line rejected: Write one complete Lua line with valid syntax.`,
     };
   }
   // Reject a Lua keyword used as a local variable name.
   if (/\blocal\s+(?:function|if|then|else|elseif|for|in|do|while|repeat|until|return|break|and|or|not|nil|true|false|goto)\s*=/u.test(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. Do not use a Lua keyword as a variable name.`,
+      error: `Typed line rejected: Do not use a Lua keyword as a variable name.`,
     };
   }
   // Reject a line that repeats the same identifier twice in a row without a space.
@@ -416,7 +492,7 @@ export function validateTypedLineContent(line) {
   if (!hasLuaStructure(text)) {
     return {
       ok: false,
-      error: `Typed line rejected: ${shown}. The line is not a Lua statement, table field, call, comment, brace or number.`,
+      error: `Typed line rejected: The line is not a Lua statement, table field, call, comment, brace or number.`,
     };
   }
   return { ok: true, error: "" };

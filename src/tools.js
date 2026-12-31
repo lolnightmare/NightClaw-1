@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expandHome, formatClock, writeJsonFile } from "./util.js";
 import { localDayKey } from "./mission.js";
-import { captureScreenshot, normalizeKeyboardParams, runKeyboardAction, runMouseAction } from "./desktop.js";
+import { captureScreenshot, checkCupidQuickOpen, normalizeKeyboardParams, runKeyboardAction, runMouseAction } from "./desktop.js";
 import {
   MAX_TYPED_LINE_CHARS,
   REPEAT_BREAK_THRESHOLD,
@@ -12,6 +12,7 @@ import {
   canonicalTypedLine,
   isDuplicateTypedLine,
   nextTargetFile,
+  normalizeFileRef,
   parseCodingOrder,
   readTextFileIfExists,
   readTypedLines,
@@ -21,6 +22,7 @@ import {
   resolveTypingStateFile,
   selectTargetFile,
   validateTypedLineContent,
+  validateTypedLineWindow,
   writeTypingState,
 } from "./typeline.js";
 
@@ -95,7 +97,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: "keyboard",
       description:
-        "Type one code or text line with action \"type\" and put the text in text. Empty text is an error. Type opens the current file from CODING_ORDER.md, appends at the end of it and rejects duplicate lines. To press one key, use action \"key\" with key. To press a key combination such as ctrl+shift+t, use action \"hotkey\" with keys. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
+        "Type one code or text line with action \"type\" and put the text in text. Empty text is an error. Type opens the current file from CODING_ORDER.md, appends at the end of it and rejects duplicate lines. Each type call adds one line to the end of the current file. Continue from the file tail shown in the user message. Write complete functions, not empty stubs. Do not type a bare end unless it closes a shown open block. Do not repeat an assignment already in the tail. Plan each turn for one complete small step: a turn ends after 2 tool calls. To press one key, use action \"key\" with key. To press a key combination such as ctrl+shift+t, use action \"hotkey\" with keys. Key names follow xdotool names on Linux (Return, ctrl, shift, alt, etc.).",
       parameters: {
         type: "object",
         properties: {
@@ -216,6 +218,49 @@ function resolveWorkspacePath(value, cwd, homedir) {
 }
 
 /**
+ * Check that the target is in the editor file list. If it is missing, use an
+ * existing listed file. If no listed file exists on disk, create the target.
+ * @param {string | null} candidate
+ * @param {string[]} editorFiles
+ * @param {string} cwd
+ * @returns {Promise<string | null>}
+ */
+async function ensureEditorTarget(candidate, editorFiles, cwd) {
+  const wanted = normalizeFileRef(candidate);
+  const list = editorFiles.map(normalizeFileRef).filter(Boolean);
+  const listed = wanted && list.some((file) => file.toLowerCase() === wanted.toLowerCase());
+  const ensureFile = async (/** @type {string} */ file) => {
+    const filePath = path.resolve(cwd, file);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const handle = await fs.open(filePath, "a");
+    await handle.close();
+    return file;
+  };
+  if (listed) {
+    const filePath = path.resolve(cwd, wanted);
+    try {
+      await fs.access(filePath);
+      return wanted;
+    } catch {
+      return ensureFile(wanted);
+    }
+  }
+  for (const file of list) {
+    try {
+      await fs.access(path.resolve(cwd, file));
+      return file;
+    } catch {
+      // Try the next listed file.
+    }
+  }
+  const fallback = wanted || list[0] || null;
+  if (fallback) {
+    return ensureFile(fallback);
+  }
+  return null;
+}
+
+/**
  * @param {Record<string, unknown>} args
  * @param {string} key
  * @param {boolean} [required]
@@ -303,7 +348,11 @@ function runShellCommand(options) {
       killTree("SIGKILL");
     }, Math.max(1000, options.timeoutMs));
     const onAbort = () => killTree("SIGKILL");
-    options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) {
+      killTree("SIGKILL");
+    } else {
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+    }
 
     const finish = (exitCode, signal, error) => {
       if (settled) {
@@ -374,6 +423,9 @@ export function createToolExecutor(options) {
   if (onlyKeyboard) {
     definitions = definitions.filter((definition) => definition?.function?.name === "keyboard");
   }
+  if (env.NIGHTCLAW_TWO_TOOLS === "1") {
+    definitions = definitions.filter((definition) => definition?.function?.name === "keyboard" || definition?.function?.name === "screen_screenshot");
+  }
   if (!useImages) {
     definitions = definitions.filter((definition) => definition?.function?.name !== "screen_screenshot");
   }
@@ -435,17 +487,32 @@ export function createToolExecutor(options) {
           if (params.text.includes("\n")) {
             throw new Error("typed text must be a single line without newline characters");
           }
-          const line = String(params.text);
+          const line = (() => {
+            let text = String(params.text).trim();
+            const wrapped = text.match(/^type\s*=\s*(['"])(.*)\1$/su);
+            if (wrapped) {
+              const inner = wrapped[2];
+              if (/^\s*--/u.test(inner) || /^\s*local\s+name\s*=/u.test(inner) || /\+\s*\d+\s*$/u.test(inner)) {
+                text = inner.trim();
+              }
+            }
+            return canonicalTypedLine(text);
+          })();
           const typedLinesFile = resolveTypedLinesFile(config);
           const typingStateFile = resolveTypingStateFile(config, paths);
           const codingOrderFile = resolveCodingOrderFile(config, cwd);
           const typingState = await readTypingState(typingStateFile);
           const order = parseCodingOrder((await readTextFileIfExists(codingOrderFile)) ?? "");
+          const configuredEditorFiles = Array.isArray(config?.loop?.editorFiles)
+            ? config.loop.editorFiles.map(normalizeFileRef).filter(Boolean)
+            : [];
+          const editorFiles = configuredEditorFiles.length > 0 ? configuredEditorFiles : order;
           const requested = typeof input.file === "string" ? input.file : undefined;
           let targetFile = selectTargetFile(order, typingState.currentFile, requested);
           if (input.nextFile === true) {
             targetFile = nextTargetFile(order, typingState.currentFile);
           }
+          targetFile = await ensureEditorTarget(targetFile, editorFiles, cwd);
           const contentCheck = validateTypedLineContent(line);
           if (!contentCheck.ok) {
             return {
@@ -453,15 +520,33 @@ export function createToolExecutor(options) {
               rejected: true,
               duplicate: false,
               typed: false,
-              line,
+              line: null,
               file: targetFile ?? null,
               error: contentCheck.error,
+            };
+          }
+          const typedLines = await readTypedLines(typedLinesFile);
+          const previousLine = typingState.lastTypedLine ?? typedLines[typedLines.length - 1] ?? null;
+          const windowCheck = validateTypedLineWindow(line, {
+            allowRest: env.NIGHTCLAW_ALLOW_REST === "1",
+            allowStop: env.NIGHTCLAW_ALLOW_STOP === "1",
+            previousLine,
+          });
+          if (!windowCheck.ok) {
+            await writeTypingState(typingStateFile, typingState);
+            return {
+              ok: false,
+              rejected: true,
+              duplicate: false,
+              typed: false,
+              line: null,
+              file: targetFile ?? null,
+              error: windowCheck.error,
             };
           }
           if (targetFile) {
             typingState.currentFile = targetFile;
           }
-          const typedLines = await readTypedLines(typedLinesFile);
           const key = canonicalTypedLine(line);
           if (isDuplicateTypedLine(line, typedLines)) {
             const sameRejected = typingState.repeatContent === key;
@@ -507,6 +592,22 @@ export function createToolExecutor(options) {
               platform,
               executable: options.executable,
             });
+            const quickOpen = await checkCupidQuickOpen();
+            if (quickOpen.present) {
+              return {
+                ok: false,
+                rejected: true,
+                duplicate: false,
+                typed: false,
+                line: null,
+                file: targetFile ?? null,
+                quickOpenClosed: quickOpen.closed,
+                error:
+                  `File open failed: the quick-open dialog is still present after Ctrl+P for ${targetFile}. ` +
+                  `The dialog was closed. The file did not open, so no line was typed. ` +
+                  `Do not type a line now. Open the file again with the file parameter.`,
+              };
+            }
             typingState.openedFile = targetFile;
           }
           if (targetFile) {

@@ -10,6 +10,7 @@ import {
   summarizeQuota,
   totalGoalReached,
 } from "../src/quota.js";
+import { countOpenLuaBlocks } from "../src/mission.js";
 import {
   buildSystemPrompt,
   buildTurnMessage,
@@ -53,6 +54,7 @@ test("quota is off by default and opt-in when configured", () => {
   assert.equal(configured.remainingTodayHours, 8);
   assert.equal(configured.remainingTotalHours, 84);
   assert.equal(normalizeQuota({ dailyHoursMin: 12, dailyHoursMax: 8 }).dailyHoursMax, 12);
+  assert.equal(normalizeQuota({ dailyHoursMin: 12, dailyHoursMax: "bad" }).dailyHoursMax, 12);
 });
 
 test("rest plans honor schedule_task requests and cancel on zero or past times", () => {
@@ -72,6 +74,13 @@ test("rest plans honor schedule_task requests and cancel on zero or past times",
   assert.equal(planRestRequest({ wakeAt: null, minutes: 0, reason: "cancel", at: now }, now)?.cancel, true);
   assert.equal(planRestRequest({ wakeAt: now - 1, minutes: 5, reason: "late", at: now }, now)?.cancel, true);
   assert.equal(planRestRequest(null, now), null);
+});
+
+test("open Lua block count ignores keywords inside strings and comments", () => {
+  assert.equal(countOpenLuaBlocks(['local label = "end"', "if ready then"]), 1);
+  assert.equal(countOpenLuaBlocks(["local label = 'function end'", "-- end"]), 0);
+  assert.equal(countOpenLuaBlocks(["for i = 1, 3 do", "end"]), 0);
+  assert.equal(countOpenLuaBlocks(["do", "end"]), 0);
 });
 
 test("mission extraction, stop markers, day boundaries and generic prompts", () => {

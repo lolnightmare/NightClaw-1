@@ -27,7 +27,7 @@ function sanitizeId(value) {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^[.-]+|[.-]+$/g, "");
   return cleaned || `plugin-${Date.now()}`;
 }
 
@@ -151,7 +151,9 @@ async function collectClaudeLike(dir) {
             event,
             matcher: typeof entry.matcher === "string" ? entry.matcher : typeof hook.matcher === "string" ? hook.matcher : "",
             command: hook.command,
-            timeout: Number(hook.timeout ?? entry.timeout ?? 30000),
+            timeout: Number.isFinite(Number(hook.timeout ?? entry.timeout))
+              ? Number(hook.timeout ?? entry.timeout)
+              : 30000,
           });
         }
       }
@@ -187,13 +189,17 @@ class McpStdioClient {
     /** @type {any} */ (this.proc.stderr).unref();
     /** @type {any} */ (this.proc.stdin).unref();
     this.proc.stdout.on("data", (chunk) => this.onData(chunk));
-    this.proc.on("exit", () => {
-      this.closed = true;
-      for (const { reject } of this.pending.values()) {
-        reject(new Error("MCP server exited"));
-      }
-      this.pending.clear();
-    });
+    this.proc.on("exit", () => this.failAll(new Error("MCP server exited")));
+    this.proc.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+    this.proc.stdin?.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+  }
+
+  failAll(error) {
+    this.closed = true;
+    for (const { reject } of this.pending.values()) {
+      reject(error);
+    }
+    this.pending.clear();
   }
 
   onData(chunk) {
@@ -242,6 +248,7 @@ class McpStdioClient {
   }
 
   write(message) {
+    if (this.closed) throw new Error("MCP server is closed");
     const body = JSON.stringify(message);
     const frame = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
     this.proc.stdin.write(frame);
@@ -265,7 +272,13 @@ class McpStdioClient {
           reject(error);
         },
       });
-      this.write({ jsonrpc: "2.0", id, method, params });
+      try {
+        this.write({ jsonrpc: "2.0", id, method, params });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
@@ -984,6 +997,7 @@ export function createPluginManager(options) {
       }, Math.max(1000, Number(hook.timeout) || 30000));
       child.stdout.on("data", (chunk) => { stdout += String(chunk); });
       child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.stdin?.on("error", () => {});
       child.on("error", (error) => {
         if (settled) return;
         settled = true;

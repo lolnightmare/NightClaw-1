@@ -84,6 +84,7 @@ function readRequestBody(req) {
       resolve(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", (error) => fail(error));
+    req.on("aborted", () => fail(new Error("request aborted")));
   });
 }
 
@@ -259,7 +260,12 @@ export async function startControlUiServer(options) {
     if (typeof cookie === "string") {
       for (const part of cookie.split(";")) {
         const [name, ...rest] = part.trim().split("=");
-        if (name === "nc_token" && tokenMatches(decodeURIComponent(rest.join("=")))) return true;
+        if (name !== "nc_token") continue;
+        try {
+          if (tokenMatches(decodeURIComponent(rest.join("=")))) return true;
+        } catch {
+          // Ignore a malformed cookie value.
+        }
       }
     }
     return false;
@@ -434,7 +440,6 @@ export async function startControlUiServer(options) {
         if (pendingApprovals.has(id)) {
           pendingApprovals.delete(id);
           entry.status = "timeout";
-          appendAudit({ tool, argsSummary: entry.argsSummary, status: "timeout", approved: false });
           resolve({ approved: false, timeout: true });
         }
       }, timeoutMs);

@@ -12,7 +12,7 @@ import {
   runAgentTurn,
   trimMessages,
 } from "../src/agent.js";
-import { resolveChatCompletionsUrl, normalizeAssistantMessage } from "../src/model.js";
+import { chatCompletion, resolveChatCompletionsUrl, normalizeAssistantMessage } from "../src/model.js";
 import { readLoopState } from "../src/loop-state.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
 
@@ -740,6 +740,37 @@ test("a large newest turn drops old tool results but keeps each call with its re
     );
   } finally {
     await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("chatCompletion reports a timeout that hits while reading the response body", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "test-model", timeoutMs: 1000 },
+    });
+    const fetchImpl = async (_url, init) => {
+      const signal = init.signal;
+      return {
+        ok: true,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          }),
+      };
+    };
+    await assert.rejects(
+      () =>
+        chatCompletion({
+          config,
+          messages: [{ role: "user", content: "hi" }],
+          timeoutMs: 1000,
+          fetchImpl,
+        }),
+      /timed out/,
+    );
+  } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });

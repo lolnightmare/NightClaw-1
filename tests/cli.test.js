@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { makeTempDir } from "./helpers.js";
+import { localDayKey } from "../src/mission.js";
 
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL("../nightclaw.mjs", import.meta.url));
@@ -241,7 +242,7 @@ test("loop run works end to end with a model server and the file tools", async (
     assert.equal(payload.stopped, true);
     assert.equal(payload.reason, "TASK COMPLETE");
     assert.equal(payload.turnsRun, 1);
-    assert.equal(payload.sessionId, `nightclaw-loop-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}`);
+    assert.equal(payload.sessionId, `nightclaw-loop-${localDayKey(Date.now())}`);
     assert.equal(
       await fs.readFile(path.join(workspace, "e2e.txt"), "utf8"),
       "nightclaw works on its own code",

@@ -538,4 +538,50 @@ test("normalizes old version 1 loop states and keeps memory notes safe", async (
   assert.equal("workMsSinceRest" in (normalized ?? {}), false);
   assert.equal(normalized?.history.length, 1);
   assert.equal(normalizeLoopState({ version: 2 }), null);
+  const clamped = normalizeLoopState({
+    ...oldState,
+    turnsTotal: -4,
+    turnsToday: 2.9,
+    consecutiveErrors: -1,
+    zeroLineFailures: -2,
+  });
+  assert.equal(clamped?.turnsTotal, 0);
+  assert.equal(clamped?.turnsToday, 2);
+  assert.equal(clamped?.consecutiveErrors, 0);
+  assert.equal(clamped?.zeroLineFailures, 0);
+});
+
+test("a same-day zero-line session archive keeps daily turns and hours", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    const time = clock(Date.parse("2026-12-25T09:00:00Z"));
+    const { writeLoopState, createFreshState } = await import("../src/loop-state.js");
+    const state = createFreshState("2026-12-25", "nightclaw-loop");
+    state.turnsToday = 4;
+    state.workMsToday = 3_600_000;
+    state.workMsTotal = 7_200_000;
+    await writeLoopState(paths.stateFile, state);
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      runTurn: async () => ({
+        output: "Reached the tool step limit (3). Stopping this turn.",
+        exitCode: 0,
+        typedLines: 1,
+      }),
+    });
+    assert.equal(result.reason, "max-turns");
+    assert.equal(result.state.turnsToday, 4);
+    assert.equal(result.state.workMsToday, 3_600_000);
+    assert.equal(result.state.workMsTotal, 7_200_000);
+    assert.equal(result.state.sessionId, "nightclaw-loop-2026-12-25");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { formatHours, normalizeQuota } from "./quota.js";
 import { truncate } from "./util.js";
 import {
@@ -13,7 +14,6 @@ import {
 } from "./typeline.js";
 
 export const STOP_MARKERS = ["QUOTA DONE", "DAY DONE", "TASK COMPLETE"];
-const RECENT_TYPED_LINES = 12;
 export const SHORT_PROMPT_ZERO_LINE_FAILURES = 2;
 
 /**
@@ -35,10 +35,20 @@ function readAllLines(filePath) {
  * @returns {number}
  */
 export function countOpenLuaBlocks(typedLines) {
-  const text = (Array.isArray(typedLines) ? typedLines : []).join("\n");
-  const openers = (text.match(/\b(?:function|if|for|while|do)\b/gu) ?? []).length;
-  const ends = (text.match(/\bend\b/gu) ?? []).length;
-  return openers - ends;
+  const list = Array.isArray(typedLines) ? typedLines : [];
+  let open = 0;
+  for (const raw of list) {
+    const code = String(raw ?? "")
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gu, " ")
+      .replace(/--.*$/u, "");
+    const ends = (code.match(/\bend\b/gu) ?? []).length;
+    const loops = (code.match(/\b(?:for|while)\b/gu) ?? []).length;
+    const dos = (code.match(/\bdo\b/gu) ?? []).length;
+    const openers =
+      (code.match(/\b(?:function|if)\b/gu) ?? []).length + loops + Math.max(0, dos - loops);
+    open += openers - ends;
+  }
+  return open;
 }
 
 /**
@@ -55,6 +65,51 @@ export function formatOpenBlocksLine(openBlocks) {
     return `Open blocks: ${-open} more end than function/if/for/while/do.`;
   }
   return "Open blocks: 0. All blocks are closed.";
+}
+
+const FILE_TAIL_LINES = 16;
+
+/**
+ * Read the real tail of the current coding file from disk.
+ * @param {string} workspaceDir
+ * @param {string | null | undefined} file
+ * @returns {string[]}
+ */
+function readFileTailLines(workspaceDir, file) {
+  const dir = String(workspaceDir ?? "").trim();
+  const ref = String(file ?? "").trim();
+  if (!dir || !ref) {
+    return [];
+  }
+  const text = readTextFileIfExistsSync(path.resolve(dir, ref));
+  if (text === null) {
+    return [];
+  }
+  const lines = text.split(/\r?\n/u);
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+/**
+ * Format the tail lines shown to the model.
+ * @param {string} file
+ * @param {string[]} lines
+ * @returns {string[]}
+ */
+export function formatFileTailLines(file, lines) {
+  const out = ["", `Tail of current file ${file} from disk:`];
+  if (!Array.isArray(lines) || lines.length === 0) {
+    out.push("(the file is empty)");
+    out.push("Start the file with its first real line.");
+    return out;
+  }
+  for (const line of lines.slice(-FILE_TAIL_LINES)) {
+    out.push(line);
+  }
+  out.push("Continue from this tail. Type the next line of the file.");
+  return out;
 }
 
 const IST_TIME_ZONE = "Asia/Kolkata";
@@ -165,6 +220,7 @@ function hoursSummaryLines(state, quota) {
   if (quota.totalHoursGoal > 0) {
     lines.push(`Hours total: ${formatHours(state.workMsTotal ?? 0)} of ${quota.totalHoursGoal}h goal`);
   }
+  lines.push(`Clock: ${new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST. The coding day ends at 00:30.`);
   return lines;
 }
 
@@ -199,6 +255,13 @@ export function buildSystemPrompt(context) {
     "- Follow the YOUR MISSION section in the user message.",
     "- One keyboard tool call per reply.",
     "- That call types one Lua line.",
+    "- One keyboard type call adds one line to the end of the current file.",
+    "- Continue from the tail of the current file shown in the user message.",
+    "- Write complete functions with real bodies, not empty stubs.",
+    "- Do not type a bare end unless it closes an open block shown in the file tail.",
+    "- Do not repeat an assignment that is already in the file tail.",
+    "- Do not use a one-letter local name with a large number.",
+    "- Plan each turn for one complete small step. A turn ends after 2 tool calls.",
     "- No questions and no choices in the reply.",
     "- No comments, print, io.write, os.execute, while, repeat, until, or goto.",
     "- End your final reply with exactly one stop marker only when it is true: QUOTA DONE, DAY DONE, or TASK COMPLETE.",
@@ -235,16 +298,21 @@ export function buildSystemPrompt(context) {
 export function buildTurnMessage(mission, state, turnNumber, config, paths) {
   const loop = config?.loop ?? {};
   const quota = normalizeQuota(loop);
+  const workspaceDir =
+    String(config?.loop?.workspaceDir ?? "").trim() || path.dirname(resolveCodingOrderFile(config));
   const typedLinesFile = resolveTypedLinesFile(config);
   const allTypedLines = readAllLines(typedLinesFile);
-  const typedLines =
-    allTypedLines === null
-      ? null
-      : allTypedLines.slice(Math.max(0, allTypedLines.length - RECENT_TYPED_LINES));
-  const openBlocks = countOpenLuaBlocks(allTypedLines ?? []);
   const typingState = normalizeTypingState(typingStateFromLoopSync(config, paths));
+  const fileTailLines = readFileTailLines(workspaceDir, typingState.currentFile);
+  const openBlocks =
+    fileTailLines.length > 0 ? countOpenLuaBlocks(fileTailLines) : countOpenLuaBlocks(allTypedLines ?? []);
   if (Number(state.zeroLineFailures ?? 0) >= SHORT_PROMPT_ZERO_LINE_FAILURES) {
-    return buildShortTurnPrompt(mission, typedLines, typingState);
+    return buildShortTurnPrompt(
+      mission,
+      allTypedLines === null ? null : allTypedLines.length,
+      typingState,
+      fileTailLines,
+    );
   }
   const lastResult = String(state.lastOutput ?? "").trim();
   const focus = String(config?.agent?.focus ?? "").trim();
@@ -272,26 +340,24 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
     "Fix your own errors. Use tools for real work. Do not claim a check passed unless you ran it and saw the result.",
     "Reply with a short status. End with QUOTA DONE, DAY DONE, or TASK COMPLETE only when it is true for this mission.",
   );
-  if (typedLines !== null && typedLines.length > 0) {
-    const recent = typedLines
-      .slice(-RECENT_TYPED_LINES)
-      .map((line) => line.trim())
-      .filter((line) => line !== String(typingState.repeatContent ?? "").trim());
-    if (recent.length > 0) {
-      lines.push("", "Last typed lines (last " + recent.length + "):");
-      for (const line of recent) {
-        lines.push("- " + line);
-      }
-      lines.push(formatOpenBlocksLine(openBlocks));
-      lines.push("The next line must differ from all of these last typed lines.");
-    }
-  }
   if (typingState.currentFile) {
     lines.push(`Current file from CODING_ORDER.md: ${typingState.currentFile}`);
-  }
-  if (typingState.repeatCount >= REPEAT_BREAK_THRESHOLD && typingState.repeatContent) {
+    lines.push(...formatFileTailLines(typingState.currentFile, fileTailLines));
+    lines.push(formatOpenBlocksLine(openBlocks));
     lines.push(
-      `Rejected line ${JSON.stringify(typingState.repeatContent)} was already typed and repeated ${typingState.repeatCount} times in a row.`,
+      "Add one new Lua line at the end of this file. Continue from the shown tail.",
+      "Write complete functions, not empty stubs.",
+      "Do not type a bare end unless it closes an open block shown in the tail.",
+      "Do not repeat an assignment that is already in the tail.",
+    );
+  } else if (allTypedLines !== null && allTypedLines.length > 0) {
+    lines.push("", `Typed lines so far: ${allTypedLines.length}.`);
+    lines.push(formatOpenBlocksLine(openBlocks));
+    lines.push("Type a new line that is not already in the typed-lines file.");
+  }
+  if (typingState.repeatCount >= REPEAT_BREAK_THRESHOLD) {
+    lines.push(
+      `A line was already typed and was rejected ${typingState.repeatCount} times in a row.`,
       buildRepeatBreakInstruction(typingState.currentFile),
     );
   }
@@ -307,29 +373,30 @@ export function buildTurnMessage(mission, state, turnNumber, config, paths) {
 /**
  * Build the short retry prompt used after two turns in a row typed no line.
  * @param {string} mission
- * @param {string[] | null} typedLines
+ * @param {number | null} typedLineCount
  * @param {any} typingState
+ * @param {string[]} [fileTailLines]
  * @returns {string}
  */
-function buildShortTurnPrompt(mission, typedLines, typingState) {
+function buildShortTurnPrompt(mission, typedLineCount, typingState, fileTailLines) {
   const missionHead = String(mission ?? "")
     .trim()
     .split(/\r?\n/u)
     .slice(0, 2)
     .join("\n");
-  const recentTyped =
-    typedLines && typedLines.length > 0
-      ? typedLines.slice(-RECENT_TYPED_LINES).map((line) => String(line ?? "").trim()).filter((line) => line !== String(typingState.repeatContent ?? "").trim())
-      : [String(typingState?.lastTypedLine ?? "").trim()].filter(Boolean).filter((line) => line !== String(typingState.repeatContent ?? "").trim());
-  return [
-    missionHead,
+  const count = typedLineCount === null ? (typingState?.lastTypedLine ? 1 : 0) : typedLineCount;
+  const lines = [missionHead, ""];
+  if (typingState?.currentFile) {
+    lines.push(`Current file: ${typingState.currentFile}`);
+    lines.push(...formatFileTailLines(typingState.currentFile, fileTailLines ?? []));
+  }
+  lines.push(
     "",
-    recentTyped.length > 0
-      ? ["Last typed lines:", ...recentTyped.map((line) => `- ${line}`)].join("\n")
-      : "Last typed lines: none yet",
+    `Typed lines so far: ${count}.`,
     "",
-    'Type the next new line of the current file with keyboard action "type". It must differ from all of these last typed lines.',
-  ].join("\n");
+    'Type the next new line of the current file with keyboard action "type". It must not already be in the typed-lines file.',
+  );
+  return lines.join("\n");
 }
 
 /**

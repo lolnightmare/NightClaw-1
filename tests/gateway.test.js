@@ -398,6 +398,10 @@ test("Control UI hides tokens, sets Secure auth cookies, caps bodies and drops a
     const base = started.server.url;
     const unauth = await fetch(`${base}/api/status`);
     assert.equal(unauth.status, 401);
+    const badCookie = await fetch(`${base}/api/status`, {
+      headers: { Cookie: "nc_token=%E0%A4%A; other=1" },
+    });
+    assert.equal(badCookie.status, 401);
     const badLogin = await fetch(`${base}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -437,6 +441,52 @@ test("Control UI hides tokens, sets Secure auth cookies, caps bodies and drops a
     assert.equal(aliasPost.status, 404);
     const aliasGet = await fetch(`${base}/api/transcript`, { headers: auth });
     assert.equal(aliasGet.status, 404);
+  } finally {
+    await started.server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("an approval timeout writes one audit entry", async () => {
+  const tmp = await makeTempDir();
+  const fake = fakeSpawn();
+  const started = await (async () => {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: "http://127.0.0.1:9999/v1", apiKey: "secret", model: "qwen" },
+      gateway: {
+        host: "127.0.0.1",
+        port: 18789,
+        approveAll: false,
+        approvalTimeoutMs: 1000,
+        requireAuthForLocal: false,
+      },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    const server = await startControlUiServer({
+      config,
+      paths,
+      env: { PATH: "" },
+      port: 0,
+      now: () => new Date(2026, 11, 25, 11, 0, 0).getTime(),
+      spawnLoop: fake.spawnLoop,
+      configPath: path.join(tmp, ".nightclaw", "nightclaw.json"),
+    });
+    return { server, paths };
+  })();
+  try {
+    const res = await fetch(`${started.server.url}/api/screen/click`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ x: 1, y: 2 }),
+    });
+    assert.equal(res.status, 403);
+    const auditPath = path.join(started.paths.stateDir, "audit.jsonl");
+    const lines = (await fs.readFile(auditPath, "utf8")).trim().split(/\n/).filter(Boolean);
+    assert.equal(lines.length, 1);
+    const entry = JSON.parse(lines[0]);
+    assert.equal(entry.status, "timeout");
+    assert.equal(entry.approved, false);
   } finally {
     await started.server.close();
     await fs.rm(tmp, { recursive: true, force: true });

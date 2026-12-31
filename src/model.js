@@ -116,7 +116,11 @@ export async function chatCompletion(options) {
   } else {
     options.signal?.addEventListener("abort", onAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(new Error(`model request timed out after ${timeoutMs}ms`)), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`model request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
 
   /** @type {Record<string, string>} */
   const headers = { "Content-Type": "application/json" };
@@ -173,6 +177,9 @@ export async function chatCompletion(options) {
       if (options.signal?.aborted) {
         throw new Error("model request aborted");
       }
+      if (timedOut) {
+        throw new Error(`model request timed out after ${timeoutMs}ms`);
+      }
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`model request failed (${url}): ${message}`);
     }
@@ -189,6 +196,9 @@ export async function chatCompletion(options) {
     try {
       payload = await response.json();
     } catch {
+      if (controller.signal.aborted) {
+        throw new Error(timedOut ? `model request timed out after ${timeoutMs}ms` : "model request aborted");
+      }
       throw new Error("model response is not valid JSON");
     }
     const choice = Array.isArray(payload?.choices) ? payload.choices[0] : undefined;

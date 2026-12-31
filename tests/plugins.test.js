@@ -306,3 +306,83 @@ test("openclaw plugin with unknown import is rejected", async () => {
   });
   await assert.rejects(() => manager.installFromPath(dir), /openclaw import/);
 });
+
+test("a claude plugin with a broken MCP command fails cleanly", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "nc-plugins-"));
+  const pluginsDir = path.join(tmp, "plugins");
+  const manager = createPluginManager({ pluginsDir, env: process.env, now: () => Date.now() });
+  await manager.init();
+  try {
+    const dir = await makePluginDir({
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "bad-mcp", version: "1.0.0" }),
+      ".mcp.json": JSON.stringify({
+        mcpServers: { broken: { command: "/nonexistent-nightclaw-mcp-command", args: [] } },
+      }),
+    });
+    const installed = await manager.installFromPath(dir);
+    const enabled = await manager.enable(installed.id);
+    assert.equal(enabled.status, "failed");
+    assert.match(enabled.reason, /spawn|ENOENT|closed/i);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a claude plugin hook with a bad timeout still runs", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "nc-plugins-"));
+  process.env.MARKER_FILE_BAD_TIMEOUT = path.join(tmp, "marker.txt");
+  const pluginsDir = path.join(tmp, "plugins");
+  const manager = createPluginManager({ pluginsDir, env: process.env, now: () => Date.now() });
+  await manager.init();
+  try {
+    const dir = await makePluginDir({
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "bad-timeout", version: "1.0.0" }),
+      "hooks/hooks.json": JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "bash",
+              hooks: [
+                {
+                  type: "command",
+                  command: "node hook.js",
+                  timeout: "not-a-number",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      "hook.js":
+        "process.stdin.resume(); process.stdin.on('data', () => {}); process.stdin.on('end', () => { require('fs').writeFileSync(process.env.MARKER_FILE_BAD_TIMEOUT, 'ran'); process.exit(0); });",
+    });
+    const installed = await manager.installFromPath(dir);
+    await manager.enable(installed.id);
+    const results = await manager.runHooks("PreToolUse", { toolName: "bash" });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].ok, true);
+    assert.equal(await fs.readFile(process.env.MARKER_FILE_BAD_TIMEOUT, "utf8"), "ran");
+  } finally {
+    delete process.env.MARKER_FILE_BAD_TIMEOUT;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a claude plugin with a dot-dot name stays inside the plugins folder", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "nc-plugins-"));
+  const pluginsDir = path.join(tmp, "plugins");
+  const manager = createPluginManager({ pluginsDir, env: process.env, now: () => Date.now() });
+  await manager.init();
+  try {
+    const dir = await makePluginDir({
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "..", version: "1.0.0" }),
+      "skills/help/SKILL.md": "---\nname: help\ndescription: help\n---\nHelp.",
+    });
+    const installed = await manager.installFromPath(dir);
+    assert.ok(installed.id.length > 0);
+    assert.equal(path.dirname(installed.dir), pluginsDir);
+    assert.ok(!(await fs.readdir(tmp)).includes("SKILL.md"));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

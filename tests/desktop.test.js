@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import {
   buildKeyboardPlan,
   buildMousePlan,
   buildScreenshotPlan,
+  checkCupidQuickOpen,
 } from "../src/desktop.js";
 import { createToolExecutor } from "../src/tools.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
@@ -313,3 +315,28 @@ test(
     }
   },
 );
+
+test("checkCupidQuickOpen returns unchecked when the CDP body hangs", async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.flushHeaders();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  try {
+    const started = Date.now();
+    const result = await checkCupidQuickOpen({
+      listUrl: `http://127.0.0.1:${port}/json`,
+      timeoutMs: 100,
+    });
+    assert.equal(result.checked, false);
+    assert.equal(result.present, false);
+    assert.ok(Date.now() - started < 2000);
+  } finally {
+    await new Promise((resolve) => {
+      server.close(() => resolve(undefined));
+      server.closeAllConnections?.();
+    });
+  }
+});

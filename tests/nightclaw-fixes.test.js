@@ -10,6 +10,7 @@ import {
   isDuplicateTypedLine,
   validateTypedLineContent,
 } from "../src/typeline.js";
+import { resolveTypingStateFile } from "../src/typeline.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
 
 function clock(startMs) {
@@ -99,6 +100,8 @@ test("typed-line guard keeps the hard junk blocks", () => {
   assert.equal(validateTypedLineContent("local function inside(r, c)").ok, true);
   assert.equal(validateTypedLineContent("if not inside(r, c) then return nil end").ok, true);
   assert.equal(validateTypedLineContent("local function inBounds(r, c)").ok, true);
+  assert.equal(validateTypedLineContent("end end").ok, false);
+  assert.equal(validateTypedLineContent("      end end end").ok, true);
 });
 
 test("typed-line guard accepts every real typed line in the fixture", async () => {
@@ -110,7 +113,46 @@ test("typed-line guard accepts every real typed line in the fixture", async () =
   assert.deepEqual(rejected, [], `${rejected.length} of ${lines.length} fixture lines rejected`);
 });
 
-test("turn message shows the last 12 typed lines and the open block count", async () => {
+test("turn message shows the real file tail and the open block count", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    const workspaceDir = config.loop.workspaceDir;
+    const target = "main.lua";
+    const typed = Array.from({ length: 20 }, (_, index) => `local value${index} = ${index}`);
+    typed.push("if move then", "function update()");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, target), typed.join("\n") + "\n", "utf8");
+    const typingStateFile = resolveTypingStateFile(config, paths);
+    await fs.mkdir(path.dirname(typingStateFile), { recursive: true });
+    await fs.writeFile(
+      typingStateFile,
+      JSON.stringify({ version: 1, currentFile: target }),
+      "utf8",
+    );
+    const state = {
+      dayKey: "2026-12-25",
+      sessionId: "nightclaw-loop-2026-12-25",
+      turnsToday: 3,
+      lastOutput: "",
+    };
+    const message = buildTurnMessage("YOUR MISSION: build the app", state, 4, config, paths);
+    assert.match(message, /Tail of current file main\.lua from disk:/);
+    assert.match(message, /local value19 = 19/);
+    assert.match(message, /if move then/);
+    assert.match(message, /function update\(\)/);
+    assert.doesNotMatch(message, /local value5 = 5/);
+    assert.match(message, /Open blocks: 2 more function\/if\/for\/while\/do than end\. Close one before starting more\./);
+    const openIndex = message.indexOf("Open blocks:");
+    const tailIndex = message.indexOf("local value19 = 19");
+    assert.ok(openIndex > tailIndex);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("turn message falls back to the typed-lines count when no target file is set", async () => {
   const tmp = await makeTempDir();
   try {
     const { config } = makeLoopConfig(tmp);
@@ -119,23 +161,10 @@ test("turn message shows the last 12 typed lines and the open block count", asyn
     typed.push("if move then", "function update()");
     await fs.mkdir(path.dirname(typedLinesFile), { recursive: true });
     await fs.writeFile(typedLinesFile, typed.join("\n") + "\n", "utf8");
-    const state = {
-      dayKey: "2026-12-25",
-      sessionId: "nightclaw-loop-2026-12-25",
-      turnsToday: 3,
-      lastOutput: "",
-    };
+    const state = { dayKey: "2026-12-25", sessionId: "nightclaw-loop-2026-12-25", turnsToday: 3, lastOutput: "" };
     const message = buildTurnMessage("YOUR MISSION: build the app", state, 4, config);
-    assert.match(message, /Last typed lines \(last 12\):/);
-    assert.match(message, /local value10 = 10/);
-    assert.doesNotMatch(message, /local value9 = 9/);
-    assert.match(message, /local value19 = 19/);
-    assert.match(message, /if move then/);
-    assert.match(message, /function update\(\)/);
-    assert.match(message, /Open blocks: 2 more function\/if\/for\/while\/do than end\. Close one before starting more\./);
-    const openIndex = message.indexOf("Open blocks:");
-    const listIndex = message.indexOf("- local value19 = 19");
-    assert.ok(openIndex > listIndex);
+    assert.match(message, /Typed lines so far: 22\./);
+    assert.match(message, /Open blocks: 2 more function\/if\/for\/while\/do than end/);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

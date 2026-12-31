@@ -148,6 +148,9 @@ export async function buildScreenshotPlan(options) {
       if (region) {
         args.push("-a", `${region.x},${region.y},${region.width},${region.height}`);
       }
+      if (env.NIGHTCLAW_SMALL_SHOT === "1") {
+        args.push("-t", env.NIGHTCLAW_SMALL_SHOT_PCT || "50");
+      }
       args.push(outputPath);
       return { tool, steps: [{ command: tool, args }] };
     }
@@ -623,6 +626,15 @@ export async function captureScreenshot(options) {
   for (const step of plan.steps) {
     await runCommand(step.command, step.args, { env, timeoutMs: 60_000 });
   }
+  if (env.NIGHTCLAW_SMALL_SHOT === "1" && plan.tool && String(plan.tool).endsWith("scrot")) {
+    const _b = options.outputPath; const thumb = _b.toLowerCase().endsWith(".png") ? _b.slice(0, -4) + "-thumb.png" : _b + "-thumb.png";
+    try {
+      await fs.access(thumb);
+      await fs.rename(thumb, options.outputPath);
+    } catch {
+      // no thumbnail created; keep the full image
+    }
+  }
   try {
     await fs.access(options.outputPath);
   } catch {
@@ -675,4 +687,90 @@ export async function runKeyboardAction(options) {
     await runCommand(step.command, step.args, { env, timeoutMs: 30_000 });
   }
   return { action: String(options.params.action ?? "type"), tool: plan.tool };
+}
+
+const CUPID_CDP_LIST_URL = "http://127.0.0.1:9222/json";
+const QUICK_OPEN_CLOSE_EXPR =
+  "(()=>{const d=document.querySelector('.dialog.quick-open'); if(!d) return 'absent'; try{ if(typeof d.close==='function') d.close(); }catch(e){} if(d.isConnected) d.remove(); return 'present';})()";
+
+/**
+ * Check the Cupid editor page for an open quick-open dialog. If the dialog is
+ * present, close it. Returns checked=false when the Cupid page is not reachable.
+ * @param {{ listUrl?: string, timeoutMs?: number }} [options]
+ * @returns {Promise<{ checked: boolean, present: boolean, closed: boolean }>}
+ */
+export async function checkCupidQuickOpen(options = {}) {
+  const listUrl = options.listUrl ?? CUPID_CDP_LIST_URL;
+  const timeoutMs = options.timeoutMs ?? 1500;
+  if (typeof fetch !== "function" || typeof WebSocket !== "function") {
+    return { checked: false, present: false, closed: false };
+  }
+  let timer;
+  try {
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    const response = await fetch(listUrl, { signal: controller.signal });
+    const list = await response.json();
+    clearTimeout(timer);
+    const page = (Array.isArray(list) ? list : []).find(
+      (target) => target && target.type === "page" && typeof target.url === "string" && target.url.includes("cupid"),
+    );
+    if (!page || !page.webSocketDebuggerUrl) {
+      return { checked: false, present: false, closed: false };
+    }
+    const value = await new Promise((resolve) => {
+      let id = 0;
+      let settled = false;
+      const ws = new WebSocket(page.webSocketDebuggerUrl);
+      const finish = (result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          // The socket is already closed.
+        }
+        resolve(result);
+      };
+      const wsTimer = setTimeout(() => finish(null), timeoutMs);
+      ws.onopen = () => {
+        id = 1;
+        ws.send(
+          JSON.stringify({
+            id,
+            method: "Runtime.evaluate",
+            params: { expression: QUICK_OPEN_CLOSE_EXPR, returnByValue: true },
+          }),
+        );
+      };
+      ws.onmessage = (message) => {
+        let data;
+        try {
+          data = JSON.parse(message.data);
+        } catch {
+          return;
+        }
+        if (data.id !== id) {
+          return;
+        }
+        clearTimeout(wsTimer);
+        const resultValue = data.result && data.result.result && data.result.result.value;
+        finish(typeof resultValue === "string" ? resultValue : null);
+      };
+      ws.onerror = () => {
+        clearTimeout(wsTimer);
+        finish(null);
+      };
+    });
+    if (value === null) {
+      return { checked: false, present: false, closed: false };
+    }
+    const present = value === "present";
+    return { checked: true, present, closed: present };
+  } catch {
+    clearTimeout(timer);
+    return { checked: false, present: false, closed: false };
+  }
 }

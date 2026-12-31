@@ -23,11 +23,12 @@ export function normalizeQuota(loop = {}) {
   const dailyHoursMin = Number(loop.dailyHoursMin ?? 0);
   const dailyHoursMaxRaw = Number(loop.dailyHoursMax ?? 0);
   const totalHoursGoal = Number(loop.totalHoursGoal ?? 0);
+  const dailyHoursMinValue = Number.isFinite(dailyHoursMin) ? Math.max(0, dailyHoursMin) : 0;
   return {
-    dailyHoursMin: Number.isFinite(dailyHoursMin) ? Math.max(0, dailyHoursMin) : 0,
+    dailyHoursMin: dailyHoursMinValue,
     dailyHoursMax: Number.isFinite(dailyHoursMaxRaw)
-      ? Math.max(dailyHoursMin || 0, dailyHoursMaxRaw)
-      : 0,
+      ? Math.max(dailyHoursMinValue, dailyHoursMaxRaw)
+      : dailyHoursMinValue,
     totalHoursGoal: Number.isFinite(totalHoursGoal) ? Math.max(0, totalHoursGoal) : 0,
   };
 }
