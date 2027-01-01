@@ -11,7 +11,7 @@ import { localDayKey } from "./mission.js";
 import { captureScreenshot, runKeyboardAction, runMouseAction } from "./desktop.js";
 import { readLoopState } from "./loop-state.js";
 import { summarizeQuota } from "./quota.js";
-import { contentToText, readJsonFile, readTextFile, sanitizeId, tailText, writeFileAtomic, writeJsonFile } from "./util.js";
+import { appendTextFile, contentToText, readJsonFile, readTextFile, sanitizeId, tailText, writeFileAtomic, writeJsonFile } from "./util.js";
 import { redactConfig, resolvePaths } from "./config.js";
 import { createPluginManager } from "./plugins/runtime.js";
 import { createSkillManager } from "./skills/runtime.js";
@@ -168,10 +168,14 @@ export function createLoopController(options) {
     return { started: true, ...info };
   };
 
-  const stop = () => {
+  const stop = (reason = "stop request") => {
     if (!child || !info.running) {
       return { stopped: false, ...info };
     }
+    void appendTextFile(
+      paths.logFile,
+      `${new Date().toISOString()} session=- abort reason=${JSON.stringify(reason)} caller=${JSON.stringify("gateway.js:createLoopController.stop")} signal=SIGTERM\n`,
+    ).catch(() => undefined);
     try {
       child.kill("SIGTERM");
     } catch (error) {
@@ -655,7 +659,7 @@ export async function startControlUiServer(options) {
         return;
       }
       if (method === "POST" && pathname === "/api/loop/stop") {
-        sendJson(res, 200, controller.stop());
+        sendJson(res, 200, controller.stop("control-ui /api/loop/stop"));
         return;
       }
       if (method === "GET" && pathname === "/api/chat") {
@@ -1237,7 +1241,7 @@ export async function startControlUiServer(options) {
     loopController: controller,
     close: () =>
       new Promise((resolve) => {
-        controller.stop();
+        controller.stop("gateway close");
         server.close(() => resolve(undefined));
         server.closeAllConnections?.();
       }),

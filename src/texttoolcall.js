@@ -107,6 +107,15 @@ function parseJsonObject(text) {
 }
 
 /**
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isJsonLike(text) {
+  const trimmed = String(text ?? "").trim();
+  return trimmed.startsWith("{") || trimmed.startsWith("[");
+}
+
+/**
  * @param {Record<string, unknown>} record
  * @param {string[]} omit
  * @returns {Record<string, unknown>}
@@ -145,16 +154,29 @@ function normalizeToolArgs(name, args) {
 }
 
 /**
- * Parse a JSON object tool call. Accepts a tool name in name/tool, an action
+ * Parse a JSON tool call record. Accepts a tool name in name/tool, an action
  * that names a tool (for example keyboard), a keyboard or mouse action, or a
- * single text field for keyboard type.
- * @param {string} candidate
+ * single text field for keyboard type. Also accepts an inner record wrapped
+ * in a tool_call field.
+ * @param {Record<string, unknown>} record
  * @param {Set<string>} names
+ * @param {number} depth
  * @returns {{ name: string, args: Record<string, unknown> } | null}
  */
-function parseJsonToolCall(candidate, names) {
-  const record = parseJsonObject(candidate);
-  if (!record) {
+function parseJsonToolCallRecord(record, names, depth) {
+  if (depth < 2 && "tool_call" in record) {
+    const wrapped = record.tool_call;
+    if (typeof wrapped === "string") {
+      const inner = parseJsonObject(wrapped);
+      return inner ? parseJsonToolCallRecord(inner, names, depth + 1) : null;
+    }
+    if (wrapped && typeof wrapped === "object" && !Array.isArray(wrapped)) {
+      return parseJsonToolCallRecord(
+        /** @type {Record<string, unknown>} */ (wrapped),
+        names,
+        depth + 1,
+      );
+    }
     return null;
   }
   for (const key of ["name", "tool"]) {
@@ -165,7 +187,11 @@ function parseJsonToolCall(candidate, names) {
       if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
         args = { .../** @type {Record<string, unknown>} */ (rawArgs) };
       } else if (typeof rawArgs === "string" && rawArgs.trim()) {
-        args = parseJsonObject(rawArgs) ?? {};
+        const parsed = parseJsonObject(rawArgs);
+        if (!parsed) {
+          return null;
+        }
+        args = parsed;
       } else {
         args = copyArgs(record, ["name", "tool", "arguments", "args"]);
       }
@@ -190,6 +216,20 @@ function parseJsonToolCall(candidate, names) {
     return normalizeToolArgs("keyboard", args);
   }
   return null;
+}
+
+/**
+ * Parse a JSON object tool call.
+ * @param {string} candidate
+ * @param {Set<string>} names
+ * @returns {{ name: string, args: Record<string, unknown> } | null}
+ */
+function parseJsonToolCall(candidate, names) {
+  const record = parseJsonObject(candidate);
+  if (!record) {
+    return null;
+  }
+  return parseJsonToolCallRecord(record, names, 0);
 }
 
 /**
@@ -226,7 +266,7 @@ export function parseMessageTextToolCalls(text, knownToolNames) {
       calls.push(call);
       continue;
     }
-    if (names.has("keyboard") && validateTypedLineContent(line).ok) {
+    if (names.has("keyboard") && !isJsonLike(line) && validateTypedLineContent(line).ok) {
       calls.push({ name: "keyboard", args: { action: "type", text: line } });
     }
   }
@@ -262,7 +302,7 @@ function parseMessageTextToolCall(text, knownToolNames) {
   if (jsonCall) {
     return jsonCall;
   }
-  if (names.has("keyboard") && !/[\r\n]/u.test(candidate)) {
+  if (names.has("keyboard") && !isJsonLike(candidate) && !/[\r\n]/u.test(candidate)) {
     const line = candidate.trim();
     if (line && validateTypedLineContent(line).ok) {
       return { name: "keyboard", args: { action: "type", text: line } };

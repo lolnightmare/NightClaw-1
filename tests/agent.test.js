@@ -15,6 +15,7 @@ import {
 } from "../src/agent.js";
 import { chatCompletion, resolveChatCompletionsUrl, normalizeAssistantMessage } from "../src/model.js";
 import { downscalePng } from "../src/image.js";
+import { parseMessageTextToolCalls } from "../src/texttoolcall.js";
 import { readLoopState } from "../src/loop-state.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
 
@@ -1013,6 +1014,64 @@ test("agent recovers a JSON tool call sent as plain text and keeps non-JSON text
     await noteModel.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("text tool recovery accepts action, name/arguments, tool_call and code block shapes", () => {
+  const names = ["keyboard", "mouse"];
+  const actionShape = parseMessageTextToolCalls(
+    '{"action": "keyboard", "text": "local Replay = {end ==true}"}',
+    names,
+  );
+  assert.deepEqual(actionShape, [
+    { name: "keyboard", args: { action: "type", text: "local Replay = {end ==true}" } },
+  ]);
+
+  const openAiObject = parseMessageTextToolCalls(
+    '{"name": "keyboard", "arguments": {"action": "type", "text": "\\"author\\": \\"NightC..."}}',
+    names,
+  );
+  assert.deepEqual(openAiObject, [
+    { name: "keyboard", args: { action: "type", text: '"author": "NightC...' } },
+  ]);
+
+  const openAiString = parseMessageTextToolCalls(
+    '{"name": "keyboard", "arguments": "{\\"action\\":\\"type\\",\\"text\\":\\"local a = {}\\"}"}',
+    names,
+  );
+  assert.deepEqual(openAiString, [
+    { name: "keyboard", args: { action: "type", text: "local a = {}" } },
+  ]);
+
+  const wrapped = parseMessageTextToolCalls(
+    '{"tool_call": {"name": "keyboard", "arguments": {"action": "type", "text": "local b = {}"}}}',
+    names,
+  );
+  assert.deepEqual(wrapped, [
+    { name: "keyboard", args: { action: "type", text: "local b = {}" } },
+  ]);
+
+  const wrappedString = parseMessageTextToolCalls(
+    '{"tool_call": "{\\"name\\":\\"mouse\\",\\"arguments\\":{\\"action\\":\\"click\\",\\"x\\":10,\\"y\\":20}}"}',
+    names,
+  );
+  assert.deepEqual(wrappedString, [{ name: "mouse", args: { action: "click", x: 10, y: 20 } }]);
+
+  const codeBlock = parseMessageTextToolCalls(
+    '```json\n{"name": "keyboard", "arguments": {"action": "type", "text": "local c = {}"}}\n```',
+    names,
+  );
+  assert.deepEqual(codeBlock, [
+    { name: "keyboard", args: { action: "type", text: "local c = {}" } },
+  ]);
+
+  assert.equal(
+    parseMessageTextToolCalls('{"name": "keyboard", "arguments": {"action": "type", "text": "oops"', names),
+    null,
+  );
+  assert.equal(
+    parseMessageTextToolCalls('{"name": "keyboard", "arguments": "{bad json"}', names),
+    null,
+  );
 });
 
 test("downscalePng resizes a screenshot to imageMaxSide and keeps small images unchanged", () => {

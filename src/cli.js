@@ -8,7 +8,7 @@ import {
   redactConfig,
   resolvePaths,
 } from "./config.js";
-import { readJsonFile, readTextFile } from "./util.js";
+import { appendTextFile, readJsonFile, readTextFile } from "./util.js";
 import { extractMission } from "./mission.js";
 import { readLoopState } from "./loop-state.js";
 import { runNightclawLoop } from "./loop.js";
@@ -247,9 +247,18 @@ async function runLoopCommand(args, context) {
         : config.loop.waitForWake !== false;
 
     const controller = new AbortController();
-    const onSignal = () => controller.abort();
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
+    const onSignal = (signalName, caller) => {
+      void appendTextFile(
+        paths.logFile,
+        `${new Date().toISOString()} session=- abort reason=${JSON.stringify(`process signal ${signalName}`)} caller=${JSON.stringify(caller)}\n`,
+      )
+        .catch(() => undefined)
+        .finally(() => controller.abort());
+    };
+    const onSigint = () => onSignal("SIGINT", "cli.js:runLoopCommand.onSigint");
+    const onSigterm = () => onSignal("SIGTERM", "cli.js:runLoopCommand.onSigterm");
+    process.once("SIGINT", onSigint);
+    process.once("SIGTERM", onSigterm);
     try {
       const result = await runNightclawLoop({
         config,
@@ -292,8 +301,8 @@ async function runLoopCommand(args, context) {
       }
       return 0;
     } finally {
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGTERM", onSigterm);
     }
   }
 
