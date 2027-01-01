@@ -106,7 +106,7 @@ export function planRestRequest(request, nowMs) {
  *   stateDir?: string,
  *   mission: string,
  *   missionFile?: string,
- *   runTurn: (request: { sessionId: string, message: string, timeoutMs: number, turn: number }) => Promise<{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }>,
+ *   runTurn: (request: { sessionId: string, message: string, timeoutMs: number, turn: number }) => Promise<{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, modelUnavailable?: boolean, typedLines?: number, typingMode?: boolean }>,
  *   now?: () => number,
  *   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
  *   onEvent?: (event: any) => void,
@@ -430,7 +430,7 @@ export async function runNightclawLoop(options) {
     const turnStartedAt = now();
     const typedLinesFile = resolveTypedLinesFile(config);
     const typedLinesBefore = (await readTypedLines(typedLinesFile)).length;
-    /** @type {{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, typedLines?: number, typingMode?: boolean }} */
+    /** @type {{ output: string, exitCode?: number | null, timedOut?: boolean, error?: string, modelUnavailable?: boolean, typedLines?: number, typingMode?: boolean }} */
     let result;
     try {
       result = await options.runTurn({
@@ -451,7 +451,11 @@ export async function runNightclawLoop(options) {
       Boolean(result.error) ||
       (typeof result.exitCode === "number" && result.exitCode !== 0);
     const typedLinesAfter = (await readTypedLines(typedLinesFile)).length;
-    const typedZeroLines = !dreamOrMemoryMission && typedLinesAfter <= typedLinesBefore;
+    // A request that never reached the model is not a zero-line turn and
+    // must not push the session toward rotation.
+    const modelUnavailable = result.modelUnavailable === true;
+    const typedZeroLines =
+      !dreamOrMemoryMission && !modelUnavailable && typedLinesAfter <= typedLinesBefore;
 
     if (failed || typedZeroLines) {
       current.consecutiveErrors += 1;

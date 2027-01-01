@@ -1,3 +1,26 @@
+const SLOT_BUSY_PATTERN =
+  /no\s+slots?\s+(?:is\s+)?available|slot\s+(?:is\s+)?(?:busy|in\s+use)|server\s+(?:is\s+)?busy/iu;
+const NETWORK_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/**
+ * @param {string} message
+ * @param {Record<string, unknown>} [flags]
+ * @returns {Error}
+ */
+function modelRequestError(message, flags = {}) {
+  const error = new Error(message);
+  Object.assign(error, flags);
+  return error;
+}
+
 /**
  * Resolve an OpenAI-compatible chat completions URL from a base URL.
  * @param {string} baseUrl
@@ -181,7 +204,14 @@ export async function chatCompletion(options) {
         throw new Error(`model request timed out after ${timeoutMs}ms`);
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`model request failed (${url}): ${message}`);
+      const cause = error && typeof error === "object" && "cause" in error ? error.cause : null;
+      const causeCode =
+        cause && typeof cause === "object" && "code" in cause ? String(cause.code ?? "") : "";
+      const networkFailure = /fetch failed/iu.test(message) || NETWORK_ERROR_CODES.has(causeCode);
+      throw modelRequestError(`model request failed (${url}): ${message}`, {
+        networkFailure,
+        modelUnavailable: networkFailure,
+      });
     }
     if (!response.ok) {
       let detail = "";
@@ -190,7 +220,11 @@ export async function chatCompletion(options) {
       } catch {
         detail = "";
       }
-      throw new Error(`model request failed (HTTP ${response.status}): ${detail || response.statusText}`);
+      const slotBusy = SLOT_BUSY_PATTERN.test(detail);
+      throw modelRequestError(
+        `model request failed (HTTP ${response.status}): ${detail || response.statusText}`,
+        { slotBusy, modelUnavailable: slotBusy },
+      );
     }
     let payload;
     try {

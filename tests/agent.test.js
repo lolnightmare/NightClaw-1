@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   MAX_TOOL_RESULT_CHARS,
   capToolResult,
@@ -13,6 +14,7 @@ import {
   trimMessages,
 } from "../src/agent.js";
 import { chatCompletion, resolveChatCompletionsUrl, normalizeAssistantMessage } from "../src/model.js";
+import { downscalePng } from "../src/image.js";
 import { readLoopState } from "../src/loop-state.js";
 import { makeConfig, makeLoopPaths, makeTempDir } from "./helpers.js";
 
@@ -750,16 +752,18 @@ test("chatCompletion reports a timeout that hits while reading the response body
     const { config } = makeConfig(tmp, {
       model: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "test-model", timeoutMs: 1000 },
     });
-    const fetchImpl = async (_url, init) => {
-      const signal = init.signal;
-      return {
-        ok: true,
-        json: () =>
-          new Promise((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-          }),
-      };
-    };
+    const fetchImpl = /** @type {typeof fetch} */ (
+      /** @param {any} _url @param {any} init */ async (_url, init) => {
+        const signal = init.signal;
+        return {
+          ok: true,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+            }),
+        };
+      }
+    );
     await assert.rejects(
       () =>
         chatCompletion({
@@ -771,6 +775,324 @@ test("chatCompletion reports a timeout that hits while reading the response body
       /timed out/,
     );
   } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+function makeTestPng(width, height) {
+  const raw = Buffer.alloc(height * (width * 3 + 1));
+  for (let y = 0; y < height; y += 1) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const offset = row + 1 + x * 3;
+      raw[offset] = x & 255;
+      raw[offset + 1] = y & 255;
+      raw[offset + 2] = 128;
+    }
+  }
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length, 0);
+    return Buffer.concat([length, Buffer.from(type, "ascii"), data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function pngDimensions(buffer) {
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
+test("agent retries a busy model slot with short backoff and logs each retry", async () => {
+  const tmp = await makeTempDir();
+  let calls = 0;
+  const model = await startFakeModel(({ res }) => {
+    calls += 1;
+    if (calls <= 2) {
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("no slot available");
+      return;
+    }
+    sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Done. DAY DONE" } }] });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    const waits = [];
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-slot-retry",
+      message: "do work",
+      timeoutMs: 5000,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.output, "Done. DAY DONE");
+    assert.equal(model.requests.length, 3);
+    assert.deepEqual(waits, [2000, 4000]);
+    const log = await fs.readFile(paths.logFile, "utf8");
+    const retryLines = log.split("\n").filter((line) => line.includes("model-retry"));
+    assert.equal(retryLines.length, 2);
+    assert.match(retryLines[0], /attempt=1\/5/);
+    assert.match(retryLines[0], /waitMs=2000/);
+    assert.match(retryLines[0], /no slot available/);
+    assert.match(retryLines[1], /waitMs=4000/);
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("agent stops retrying a busy model slot and marks the request unavailable", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ res }) => {
+    res.writeHead(503, { "Content-Type": "text/plain" });
+    res.end("no slot available");
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    const waits = [];
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-slot-busy",
+      message: "do work",
+      timeoutMs: 5000,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    assert.equal(result.exitCode, null);
+    assert.equal(result.modelUnavailable, true);
+    assert.match(result.error, /HTTP 503/);
+    assert.match(result.error, /no slot available/);
+    assert.equal(model.requests.length, 5);
+    assert.deepEqual(waits, [2000, 4000, 8000, 8000]);
+    const log = await fs.readFile(paths.logFile, "utf8");
+    assert.equal(log.split("\n").filter((line) => line.includes("model-retry")).length, 4);
+  } finally {
+    await model.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("agent retries a fetch failed model request and marks it unavailable", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    let calls = 0;
+    const waits = [];
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-fetch-failed",
+      message: "do work",
+      timeoutMs: 5000,
+      fetchImpl: async () => {
+        calls += 1;
+        throw new TypeError("fetch failed");
+      },
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    assert.equal(calls, 5);
+    assert.equal(result.modelUnavailable, true);
+    assert.match(result.error, /fetch failed/);
+    assert.deepEqual(waits, [2000, 4000, 8000, 8000]);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("agent recovers a JSON tool call sent as plain text and keeps non-JSON text as a reply", async () => {
+  const tmp = await makeTempDir();
+  const model = await startFakeModel(({ request, res }) => {
+    const toolReplies = request.messages.filter((message) => message.role === "tool");
+    if (toolReplies.length >= 1) {
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Recovered. DAY DONE" } }] });
+      return;
+    }
+    sendJson(res, 200, {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: '{"action": "keyboard", "text": "local Replay = {end ==true}"}',
+          },
+        },
+      ],
+    });
+  });
+  const noteModel = await startFakeModel(({ res }) => {
+    sendJson(res, 200, {
+      choices: [{ message: { role: "assistant", content: "I am just thinking about the game." } }],
+    });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "test-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 4, turnTimeoutSeconds: 5 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-text-tool",
+      message: "type the line",
+      timeoutMs: 5000,
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.output, "Recovered. DAY DONE");
+    assert.equal(model.requests.length, 2);
+    const toolMessage = model.requests[1].body.messages.find(
+      (message) => message.role === "tool" && message.name === "keyboard",
+    );
+    assert.ok(toolMessage);
+    assert.equal(JSON.parse(toolMessage.content).rejected, true);
+    const transcript = JSON.parse(
+      await fs.readFile(path.join(paths.sessionsDir, "session-text-tool.json"), "utf8"),
+    );
+    const assistantCall = transcript.messages.find(
+      (message) => message.role === "assistant" && Array.isArray(message.tool_calls),
+    );
+    assert.equal(assistantCall.tool_calls[0].function.name, "keyboard");
+
+    const noteConfig = { ...config, model: { ...config.model, baseUrl: noteModel.url } };
+    const note = await runAgentTurn({
+      config: noteConfig,
+      paths,
+      sessionId: "session-text-note",
+      message: "just talk",
+      timeoutMs: 5000,
+    });
+    assert.equal(note.exitCode, 0);
+    assert.equal(note.output, "I am just thinking about the game.");
+    assert.equal(noteModel.requests.length, 1);
+    const noteTranscript = JSON.parse(
+      await fs.readFile(path.join(paths.sessionsDir, "session-text-note.json"), "utf8"),
+    );
+    assert.equal(
+      noteTranscript.messages.some((message) => message.role === "tool" || message.tool_calls),
+      false,
+    );
+  } finally {
+    await model.close();
+    await noteModel.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("downscalePng resizes a screenshot to imageMaxSide and keeps small images unchanged", () => {
+  const png = makeTestPng(200, 100);
+  assert.equal(downscalePng(png, 0), png);
+  assert.deepEqual(pngDimensions(downscalePng(png, 0)), { width: 200, height: 100 });
+  assert.deepEqual(pngDimensions(downscalePng(png, 64)), { width: 64, height: 32 });
+  assert.deepEqual(pngDimensions(downscalePng(png, 500)), { width: 200, height: 100 });
+});
+
+test("agent sends a downscaled screenshot when agent.imageMaxSide is set", async () => {
+  const tmp = await makeTempDir();
+  const binDir = path.join(tmp, "bin");
+  await fs.mkdir(binDir, { recursive: true });
+  const shotPath = path.join(tmp, "source.png");
+  await fs.writeFile(shotPath, makeTestPng(200, 100));
+  const quotedShotPath = shotPath.replace(/'/gu, "'\\''");
+  const script = [
+    "#!/bin/sh",
+    'name="${0##*/}"',
+    'for last in "$@"; do :; done',
+    `if [ "$name" = "scrot" ]; then cp '${quotedShotPath}' "$last"; fi`,
+    "exit 0",
+  ].join("\n");
+  const scrot = path.join(binDir, "scrot");
+  await fs.writeFile(scrot, script, "utf8");
+  await fs.chmod(scrot, 0o755);
+  let shots = 0;
+  const model = await startFakeModel(({ request, res }) => {
+    const toolReplies = request.messages.filter((message) => message.role === "tool");
+    if (toolReplies.length >= 2) {
+      sendJson(res, 200, { choices: [{ message: { role: "assistant", content: "Seen. TASK COMPLETE" } }] });
+      return;
+    }
+    shots += 1;
+    sendJson(res, 200, {
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: `call_shot_${shots}`,
+                type: "function",
+                function: { name: "screen_screenshot", arguments: "{}" },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+  try {
+    const { config } = makeConfig(tmp, {
+      model: { baseUrl: model.url, apiKey: "", model: "vision-model", timeoutMs: 5000 },
+      agent: { maxToolSteps: 6, turnTimeoutSeconds: 5, maxTokens: 256, imageMaxSide: 64 },
+      loop: { workspaceDir: path.join(tmp, "workspace"), idleMs: 10, waitForWake: false },
+    });
+    const paths = makeLoopPaths(tmp, config);
+    await fs.mkdir(config.loop.workspaceDir, { recursive: true });
+    await fs.mkdir(paths.screenshotsDir, { recursive: true });
+    const result = await runAgentTurn({
+      config,
+      paths,
+      sessionId: "session-vision-max-side",
+      message: "take a look",
+      env: { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` },
+      platform: "linux",
+      now: () => new Date(2026, 11, 25, 10, 0, 0).getTime(),
+    });
+    assert.equal(result.exitCode, 0);
+    const second = model.requests[1].body.messages;
+    const imageUsers = second.filter((message) => message.role === "user" && Array.isArray(message.content));
+    assert.equal(imageUsers.length, 1);
+    const imageUrl = imageUsers[0].content[1].image_url.url;
+    const base64 = imageUrl.slice("data:image/png;base64,".length);
+    assert.deepEqual(pngDimensions(Buffer.from(base64, "base64")), { width: 64, height: 32 });
+  } finally {
+    await model.close();
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });

@@ -32,6 +32,7 @@ export const DEFAULT_CONFIG = {
     turnTimeoutSeconds: 900,
     temperature: 0.2,
     maxTokens: 130,
+    imageMaxSide: 0,
     focus: "",
   },
   model: {
@@ -376,6 +377,9 @@ export function normalizeConfig(raw, context) {
     ),
     temperature: numberOr(merged.agent.temperature, DEFAULT_CONFIG.agent.temperature, 0, 2),
     maxTokens: numberOr(merged.agent.maxTokens, DEFAULT_CONFIG.agent.maxTokens, 1, 1_000_000),
+    imageMaxSide: Math.trunc(
+      numberOr(merged.agent.imageMaxSide, DEFAULT_CONFIG.agent.imageMaxSide, 0, 10000),
+    ),
     focus: String(merged.agent.focus ?? "").replace(/\s+/gu, " ").trim().slice(0, 300),
   };
 

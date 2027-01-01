@@ -4,9 +4,19 @@ import { createToolExecutor } from "./tools.js";
 import { chatCompletion } from "./model.js";
 import { buildSystemPrompt } from "./mission.js";
 import { parseMessageTextToolCalls } from "./texttoolcall.js";
-import { readJsonFile, sanitizeId, writeJsonFile } from "./util.js";
+import { downscalePng } from "./image.js";
+import {
+  appendTextFile,
+  oneLine,
+  readJsonFile,
+  sanitizeId,
+  sleep as defaultSleep,
+  writeJsonFile,
+} from "./util.js";
 
 const SCREENSHOT_PLACEHOLDER = "[screenshot image omitted]";
+const MODEL_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 8_000];
+const MODEL_REQUEST_ATTEMPTS = MODEL_RETRY_DELAYS_MS.length + 1;
 
 export const MAX_TOOL_RESULT_CHARS = 12_000;
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
@@ -290,6 +300,7 @@ export function trimMessages(messages, maxMessages, maxTokens = Infinity) {
  *   message: string,
  *   signal?: AbortSignal,
  *   timeoutMs?: number,
+ *   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
  *   now?: () => number,
  *   cwd?: string,
  *   env?: NodeJS.ProcessEnv,
@@ -306,6 +317,7 @@ export async function runAgentTurn(options) {
   let keyboardTypeAttempts = 0;
   let noToolReplyFailures = 0;
   const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
   const timeoutMs = Math.max(
     1000,
     Number(options.timeoutMs ?? (Number(config.agent?.turnTimeoutSeconds) || 900) * 1000),
@@ -366,19 +378,51 @@ export async function runAgentTurn(options) {
     });
   };
 
+  /**
+   * Send one model request. Retry a busy slot or failed connection with short
+   * backoff. Each retry is logged as one line in the decision log.
+   * @param {{ config: any, messages: any[], tools: any[] }} request
+   */
+  const requestModel = async (request) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await chatCompletion({
+          ...request,
+          signal: controller.signal,
+          fetchImpl: options.fetchImpl,
+          timeoutMs,
+        });
+      } catch (error) {
+        const record = /** @type {any} */ (error);
+        const retryable = record?.slotBusy === true || record?.networkFailure === true;
+        if (!retryable || attempt >= MODEL_REQUEST_ATTEMPTS || controller.signal.aborted) {
+          throw error;
+        }
+        const delayMs =
+          MODEL_RETRY_DELAYS_MS[Math.min(attempt - 1, MODEL_RETRY_DELAYS_MS.length - 1)];
+        const reason = oneLine(error instanceof Error ? error.message : String(error), 240);
+        await appendTextFile(
+          paths.logFile,
+          `${new Date(now()).toISOString()} session=${options.sessionId} model-retry attempt=${attempt}/${MODEL_REQUEST_ATTEMPTS} waitMs=${delayMs} reason=${JSON.stringify(reason)}\n`,
+        );
+        await sleep(delayMs, controller.signal);
+        if (controller.signal.aborted) {
+          throw error;
+        }
+      }
+    }
+  };
+
   try {
     for (let step = 0; step < maxSteps; step += 1) {
       if (controller.signal.aborted) {
         throw new Error(timedOut ? `turn timed out after ${timeoutMs}ms` : "turn aborted");
       }
-      const assistant = await chatCompletion({
+      const assistant = await requestModel({
         config,
         messages: trimMessages(messages, maxTranscriptMessages, maxPromptTokens),
         tools:
           options.env?.NIGHTCLAW_TEXT_TOOLS === "1" || grammarMode ? [] : tools.definitions,
-        signal: controller.signal,
-        fetchImpl: options.fetchImpl,
-        timeoutMs,
       });
       let toolCalls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
       if (toolCalls.length === 0) {
@@ -396,6 +440,7 @@ export async function runAgentTurn(options) {
               function: { name: parsed.name, arguments: JSON.stringify(parsed.args) },
             });
           }
+          assistant.tool_calls = toolCalls;
           assistant.content = "";
         }
       }
@@ -484,6 +529,11 @@ export async function runAgentTurn(options) {
         if (name === "screen_screenshot" && result && result.ok === true && typeof result.path === "string") {
           try {
             const png = await fs.readFile(result.path);
+            const imageMaxSide = Number(config.agent?.imageMaxSide ?? 0);
+            const imagePng =
+              Number.isFinite(imageMaxSide) && imageMaxSide > 0
+                ? downscalePng(png, imageMaxSide)
+                : png;
             stripEarlierImages(messages);
             messages.push({
               role: "user",
@@ -491,7 +541,7 @@ export async function runAgentTurn(options) {
                 { type: "text", text: `Screenshot from screen_screenshot (${result.path}).` },
                 {
                   type: "image_url",
-                  image_url: { url: `data:image/png;base64,${png.toString("base64")}` },
+                  image_url: { url: `data:image/png;base64,${imagePng.toString("base64")}` },
                 },
               ],
               createdAt: now(),
@@ -519,11 +569,17 @@ export async function runAgentTurn(options) {
       : error instanceof Error
         ? error.message
         : String(error);
+    const record = /** @type {any} */ (error);
     return {
       output: "",
       exitCode: null,
       timedOut,
       error: abortedByUser && !timedOut ? "turn aborted" : message,
+      modelUnavailable:
+        !abortedByUser &&
+        (record?.modelUnavailable === true ||
+          record?.slotBusy === true ||
+          record?.networkFailure === true),
       typedLines: typedLinesThisTurn,
       typingMode: options.env?.NIGHTCLAW_ONLY_KEYBOARD === "1" || keyboardTypeAttempts > 0,
     };

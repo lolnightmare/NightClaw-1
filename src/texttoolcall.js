@@ -193,25 +193,6 @@ function parseJsonToolCall(candidate, names) {
 }
 
 /**
- * Drop a parsed keyboard call when its text fails the typed-line guard.
- * @param {{ name: string, args: Record<string, unknown> } | null} call
- * @returns {{ name: string, args: Record<string, unknown> } | null}
- */
-function guardParsedCall(call) {
-  if (!call) {
-    return null;
-  }
-  if (
-    call.name === "keyboard" &&
-    typeof call.args?.text === "string" &&
-    !validateTypedLineContent(call.args.text).ok
-  ) {
-    return null;
-  }
-  return call;
-}
-
-/**
  * Parse a model message that sends tool calls as text.
  * The whole text may hold one call or one plain Lua line.
  * Otherwise each line is parsed separately, so one reply may hold
@@ -240,8 +221,7 @@ export function parseMessageTextToolCalls(text, knownToolNames) {
     if (!line) {
       continue;
     }
-    let call = parseTextToolCall(line, names) || parseJsonToolCall(line, names);
-    call = guardParsedCall(call);
+    const call = parseTextToolCall(line, names) || parseJsonToolCall(line, names);
     if (call) {
       calls.push(call);
       continue;
@@ -274,11 +254,11 @@ function parseMessageTextToolCall(text, knownToolNames) {
   if (!candidate) {
     return null;
   }
-  const call = guardParsedCall(parseTextToolCall(candidate, names));
+  const call = parseTextToolCall(candidate, names);
   if (call) {
     return call;
   }
-  const jsonCall = guardParsedCall(parseJsonToolCall(candidate, names));
+  const jsonCall = parseJsonToolCall(candidate, names);
   if (jsonCall) {
     return jsonCall;
   }

@@ -445,3 +445,67 @@ test("zero-line session rotation uses the new IST day key after midnight", async
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("a model-unavailable request is not a zero-line turn and does not rotate the session", async () => {
+  const tmp = await makeTempDir();
+  try {
+    const { config } = makeLoopConfig(tmp);
+    const paths = makeLoopPaths(tmp, config);
+    await appendTypedLine(config, "local existing = {}");
+    await fs.mkdir(path.dirname(paths.stateFile), { recursive: true });
+    await fs.writeFile(
+      paths.stateFile,
+      JSON.stringify({
+        version: 1,
+        dayKey: "2026-12-25",
+        sessionId: "nightclaw-loop-2026-12-25",
+        turnsTotal: 0,
+        turnsToday: 0,
+        consecutiveErrors: 0,
+        zeroLineFailures: 1,
+        lastTurnAt: null,
+        lastOutput: "",
+        lastError: null,
+        stopReason: null,
+        wakeAt: null,
+        restingUntil: null,
+        workMsTotal: 0,
+        workMsToday: 0,
+        history: [],
+      }),
+      "utf8",
+    );
+    const time = clock(Date.parse("2026-12-25T09:00:00Z"));
+    const events = [];
+    let turns = 0;
+    const result = await runNightclawLoop({
+      config,
+      paths,
+      mission: "YOUR MISSION: build the app",
+      maxTurns: 2,
+      now: time.now,
+      sleep: time.sleep,
+      onEvent: (event) => events.push(event),
+      runTurn: async () => {
+        turns += 1;
+        return {
+          output: "",
+          exitCode: null,
+          error: "model request failed (HTTP 503): no slot available",
+          modelUnavailable: true,
+        };
+      },
+    });
+    assert.equal(result.reason, "max-turns");
+    assert.equal(turns, 2);
+    const errors = events.filter((event) => event.type === "turn-error");
+    assert.equal(errors.length, 2);
+    assert.equal(errors.every((event) => event.zeroLines !== true), true);
+    assert.equal(events.some((event) => event.type === "session-archived"), false);
+    assert.equal(result.state.zeroLineFailures, 1);
+    assert.equal(result.state.turnsToday, 0);
+    assert.equal(await countTypedLines(config), 1);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

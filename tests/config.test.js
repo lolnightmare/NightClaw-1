@@ -201,3 +201,14 @@ test("normalizeConfig expands env refs, clamps values and redactConfig hides the
   assert.equal(shown.model.apiKey, "***");
   assert.equal(config.model.apiKey, "expanded-key");
 });
+
+test("agent.imageMaxSide defaults to off and accepts a positive limit", () => {
+  const paths = resolvePaths({ NIGHTCLAW_HOME: "/tmp/nc-home" }, "/home/tester", "/work");
+  const context = { paths, env: {}, homedir: "/home/tester", cwd: "/work" };
+  const defaults = normalizeConfig({}, context);
+  assert.equal(defaults.agent.imageMaxSide, 0);
+  const custom = normalizeConfig({ agent: { imageMaxSide: 128 } }, context);
+  assert.equal(custom.agent.imageMaxSide, 128);
+  const clamped = normalizeConfig({ agent: { imageMaxSide: -5 } }, context);
+  assert.equal(clamped.agent.imageMaxSide, 0);
+});
